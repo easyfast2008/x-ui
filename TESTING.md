@@ -4,6 +4,14 @@ The test package includes this panel and a patched Xray **1.6.6** built from the
 
 ## Install on a fresh Linux systemd server
 
+On a fresh Linux x86_64 test server, run as root or as a user with sudo access.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/easyfast2008/x-ui/refs/heads/codex/ip-limits-abuse-audit/install.sh)
+```
+
+The installer downloads the pinned prerelease archive and verifies its SHA-256 checksum. For offline installation or another Linux architecture, use a local archive instead.
+
 Use the Linux archive and checksum supplied for the test build, or build the archive locally with the commands below. Where GitHub Actions is enabled, a successful packaging run provides the same archive format. A `v` tag prepares a draft release.
 
 ```bash
