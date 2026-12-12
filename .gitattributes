@@ -1,0 +1,5 @@
+install.sh text eol=lf
+x-ui.sh text eol=lf
+scripts/*.sh text eol=lf
+scripts/*.py text eol=lf
+xray/managed-core.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

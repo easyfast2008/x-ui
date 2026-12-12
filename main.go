@@ -210,6 +210,14 @@ func main() {
 		return
 	}
 
+	if os.Args[1] == "audit" {
+		if err := queryAudit(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	var showVersion bool
 	flag.BoolVar(&showVersion, "v", false, "show version")
 
@@ -247,6 +255,7 @@ func main() {
 		fmt.Println("    run            run web panel")
 		fmt.Println("    v2-ui          migrate form v2-ui")
 		fmt.Println("    setting        set settings")
+		fmt.Println("    audit          search abuse attribution records")
 	}
 
 	flag.Parse()

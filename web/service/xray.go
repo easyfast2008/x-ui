@@ -3,14 +3,15 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"go.uber.org/atomic"
 	"sync"
 	"x-ui/logger"
 	"x-ui/xray"
-	"go.uber.org/atomic"
 )
 
 var p *xray.Process
-var lock sync.Mutex
+var lock sync.RWMutex
 var isNeedXrayRestart atomic.Bool
 var result string
 
@@ -20,10 +21,14 @@ type XrayService struct {
 }
 
 func (s *XrayService) IsXrayRunning() bool {
+	lock.RLock()
+	defer lock.RUnlock()
 	return p != nil && p.IsRunning()
 }
 
 func (s *XrayService) GetXrayErr() error {
+	lock.RLock()
+	defer lock.RUnlock()
 	if p == nil {
 		return nil
 	}
@@ -31,10 +36,12 @@ func (s *XrayService) GetXrayErr() error {
 }
 
 func (s *XrayService) GetXrayResult() string {
+	lock.Lock()
+	defer lock.Unlock()
 	if result != "" {
 		return result
 	}
-	if s.IsXrayRunning() {
+	if p != nil && p.IsRunning() {
 		return ""
 	}
 	if p == nil {
@@ -45,6 +52,8 @@ func (s *XrayService) GetXrayResult() string {
 }
 
 func (s *XrayService) GetXrayVersion() string {
+	lock.RLock()
+	defer lock.RUnlock()
 	if p == nil {
 		return "Unknown"
 	}
@@ -66,6 +75,23 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		return nil, err
 	}
 
+	// The managed audit has its own rotation. The legacy access log must
+	// not grow indefinitely now that the IP polling job is gone.
+	var logConfig map[string]json.RawMessage
+	if len(xrayConfig.LogConfig) != 0 {
+		if err := json.Unmarshal(xrayConfig.LogConfig, &logConfig); err != nil {
+			return nil, err
+		}
+	}
+	if logConfig == nil {
+		logConfig = make(map[string]json.RawMessage)
+	}
+	logConfig["access"] = json.RawMessage("\"none\"")
+	xrayConfig.LogConfig, err = json.Marshal(logConfig)
+	if err != nil {
+		return nil, err
+	}
+
 	s.inboundService.DisableInvalidClients()
 
 	inbounds, err := s.inboundService.GetAllInbounds()
@@ -79,25 +105,24 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		// get settings clients
 		settings := map[string]interface{}{}
 		json.Unmarshal([]byte(inbound.Settings), &settings)
-		clients, ok :=  settings["clients"].([]interface{})
+		clients, ok := settings["clients"].([]interface{})
 		if ok {
 			// check users active or not
 
 			clientStats := inbound.ClientStats
 			for _, clientTraffic := range clientStats {
-				
+
 				for index, client := range clients {
 					c := client.(map[string]interface{})
 					if c["email"] == clientTraffic.Email {
-						if ! clientTraffic.Enable {
-							clients = RemoveIndex(clients,index)
-							logger.Info("Remove Inbound User",c["email"] ,"due the expire or traffic limit")
+						if !clientTraffic.Enable {
+							clients = RemoveIndex(clients, index)
+							logger.Info("Remove Inbound User", c["email"], "due the expire or traffic limit")
 
 						}
 
 					}
 				}
-		
 
 			}
 			settings["clients"] = clients
@@ -105,7 +130,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 			if err != nil {
 				return nil, err
 			}
-		
+
 			inbound.Settings = string(modifiedSettings)
 		}
 		inboundConfig := inbound.GenXrayInboundConfig()
@@ -115,10 +140,13 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 }
 
 func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
-	if !s.IsXrayRunning() {
+	lock.RLock()
+	current := p
+	lock.RUnlock()
+	if current == nil || !current.IsRunning() {
 		return nil, nil, errors.New("xray is not running")
 	}
-	return p.GetTraffic(true)
+	return current.GetTraffic(true)
 }
 
 func (s *XrayService) RestartXray(isForce bool) error {
@@ -131,27 +159,51 @@ func (s *XrayService) RestartXray(isForce bool) error {
 		return err
 	}
 
-	if p != nil && p.IsRunning() {
-		if !isForce && p.GetConfig().Equals(xrayConfig) {
-			logger.Debug("not need to restart xray")
-			return nil
-		}
-		p.Stop()
+	if p != nil && p.IsRunning() && !isForce && p.GetConfig().Equals(xrayConfig) {
+		return nil
 	}
-
-	p = xray.NewProcess(xrayConfig)
+	next := xray.NewProcess(xrayConfig)
+	if err := next.Validate(); err != nil {
+		result = err.Error()
+		return err
+	}
+	previous := p
+	wasRunning := previous != nil && previous.IsRunning()
+	if wasRunning {
+		if err := previous.Stop(); err != nil && previous.IsRunning() {
+			return err
+		}
+	}
+	if err := next.Start(); err != nil {
+		if wasRunning {
+			if restoreErr := previous.Start(); restoreErr != nil {
+				return fmt.Errorf("start updated Xray: %v; restore previous Xray: %w", err, restoreErr)
+			}
+		}
+		return err
+	}
+	p = next
 	result = ""
-	return p.Start()
+	return nil
 }
 
 func (s *XrayService) StopXray() error {
 	lock.Lock()
 	defer lock.Unlock()
-	logger.Debug("stop xray")
-	if s.IsXrayRunning() {
+	if p != nil && p.IsRunning() {
 		return p.Stop()
 	}
 	return errors.New("xray is not running")
+}
+
+func (s *XrayService) ActiveIPs(email string) ([]string, error) {
+	lock.RLock()
+	current := p
+	lock.RUnlock()
+	if current == nil {
+		return nil, nil
+	}
+	return current.ActiveIPs(email)
 }
 
 func (s *XrayService) SetToNeedRestart() {

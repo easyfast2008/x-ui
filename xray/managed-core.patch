@@ -1,0 +1,310 @@
+diff --git a/app/proxyman/outbound/handler.go b/app/proxyman/outbound/handler.go
+index 42554b7..8f1fc34 100644
+--- a/app/proxyman/outbound/handler.go
++++ b/app/proxyman/outbound/handler.go
+@@ -7,6 +7,7 @@ import (
+ 	"os"
+ 
+ 	"github.com/xtls/xray-core/app/proxyman"
++	"github.com/xtls/xray-core/app/xuifeatures"
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/mux"
+ 	"github.com/xtls/xray-core/common/net"
+@@ -136,8 +137,12 @@ func (h *Handler) Tag() string {
+ 
+ // Dispatch implements proxy.Outbound.Dispatch.
+ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
++	if outbound := session.OutboundFromContext(ctx); outbound != nil && outbound.Target.IsValid() && outbound.Target.Address != nil {
++		dest := outbound.Target
++		ctx = xuifeatures.BeginFlow(ctx, h.tag, dest.Network.SystemString(), dest.Address.String(), int(dest.Port))
++	}
+ 	if h.mux != nil && (h.mux.Enabled || session.MuxPreferedFromContext(ctx)) {
+-		if err := h.mux.Dispatch(ctx, link); err != nil {
++		if err := h.mux.Dispatch(xuifeatures.WithoutClient(ctx), link); err != nil {
+ 			err := newError("failed to process mux outbound traffic").Base(err)
+ 			session.SubmitOutboundErrorToOriginator(ctx, err)
+ 			err.WriteToLog(session.ExportIDToError(ctx))
+@@ -216,6 +221,7 @@ func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connecti
+ 	}
+ 
+ 	conn, err := internet.Dial(ctx, dest, h.streamSettings)
++	xuifeatures.RecordDial(ctx, h.tag, dest.Network.SystemString(), dest.Address.String(), int(dest.Port), conn, err)
+ 	return h.getStatCouterConnection(conn), err
+ }
+ 
+diff --git a/main/run.go b/main/run.go
+index c71db9b..289ae03 100644
+--- a/main/run.go
++++ b/main/run.go
+@@ -13,8 +13,10 @@ import (
+ 	"strings"
+ 	"syscall"
+ 
++	"github.com/xtls/xray-core/app/xuifeatures"
+ 	"github.com/xtls/xray-core/common/cmdarg"
+ 	"github.com/xtls/xray-core/common/platform"
++	"github.com/xtls/xray-core/common/uuid"
+ 	"github.com/xtls/xray-core/core"
+ 	"github.com/xtls/xray-core/main/commands/base"
+ )
+@@ -47,11 +49,11 @@ func init() {
+ }
+ 
+ var (
+-	configFiles cmdarg.Arg // "Config file for Xray.", the option is customed type, parse in main
+-	configDir   string
+-	restrictedIPsPath  string
+-	test        = cmdRun.Flag.Bool("test", false, "Test config file only, without launching Xray server.")
+-	format      = cmdRun.Flag.String("format", "auto", "Format of input file.")
++	configFiles       cmdarg.Arg // "Config file for Xray.", the option is customed type, parse in main
++	configDir         string
++	restrictedIPsPath string
++	test              = cmdRun.Flag.Bool("test", false, "Test config file only, without launching Xray server.")
++	format            = cmdRun.Flag.String("format", "auto", "Format of input file.")
+ 
+ 	/* We have to do this here because Golang's Test will also need to parse flag, before
+ 	 * main func in this file is run.
+@@ -69,6 +71,17 @@ var (
+ 
+ func executeRun(cmd *base.Command, args []string) {
+ 	printVersion()
++	if path := os.Getenv(xuifeatures.ConfigEnv); path != "" {
++		manager, err := xuifeatures.Load(path, func(id string) (string, error) {
++			u, err := uuid.ParseString(id)
++			return u.String(), err
++		}, os.Getenv(xuifeatures.ProxiesEnv))
++		if err != nil {
++			fmt.Println("Invalid x-ui connection policy:", err)
++			os.Exit(23)
++		}
++		xuifeatures.Current = manager
++	}
+ 	server, err := startXray()
+ 	if err != nil {
+ 		fmt.Println("Failed to start:", err)
+@@ -81,6 +94,14 @@ func executeRun(cmd *base.Command, args []string) {
+ 		os.Exit(0)
+ 	}
+ 
++	if xuifeatures.Current != nil {
++		if err := xuifeatures.Current.StartAudit(os.Getenv(xuifeatures.AuditEnv)); err != nil {
++			fmt.Println("Failed to start x-ui abuse audit:", err)
++			os.Exit(23)
++		}
++		defer xuifeatures.Current.Close()
++	}
++
+ 	if err := server.Start(); err != nil {
+ 		fmt.Println("Failed to start:", err)
+ 		os.Exit(-1)
+diff --git a/main/version.go b/main/version.go
+index 9c1fa73..6eef2fc 100644
+--- a/main/version.go
++++ b/main/version.go
+@@ -3,6 +3,7 @@ package main
+ import (
+ 	"fmt"
+ 
++	"github.com/xtls/xray-core/app/xuifeatures"
+ 	"github.com/xtls/xray-core/core"
+ 	"github.com/xtls/xray-core/main/commands/base"
+ )
+@@ -17,6 +18,7 @@ var cmdVersion = &base.Command{
+ 
+ func executeVersion(cmd *base.Command, args []string) {
+ 	printVersion()
++	fmt.Println(xuifeatures.Marker)
+ }
+ 
+ func printVersion() {
+diff --git a/proxy/vless/inbound/inbound.go b/proxy/vless/inbound/inbound.go
+index 8aa337c..5635b34 100644
+--- a/proxy/vless/inbound/inbound.go
++++ b/proxy/vless/inbound/inbound.go
+@@ -10,6 +10,7 @@ import (
+ 	"syscall"
+ 	"time"
+ 
++	"github.com/xtls/xray-core/app/xuifeatures"
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+@@ -493,8 +494,8 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
+ 		}
+ 	case "", "none":
+ 		if accountFlow == vless.XRV && !allowNoneFlow && request.Command == protocol.RequestCommandTCP {
+-			return newError(account.ID.String() + " is not able to use " + vless.XRV + 
+-			". Note the pure tls proxy has certain tls in tls characters. Append \",none\" in flow to suppress").AtWarning()
++			return newError(account.ID.String() + " is not able to use " + vless.XRV +
++				". Note the pure tls proxy has certain tls in tls characters. Append \",none\" in flow to suppress").AtWarning()
+ 		}
+ 	default:
+ 		return newError("unknown request flow " + requestAddons.Flow).AtWarning()
+@@ -512,6 +513,12 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
+ 
+ 	sessionPolicy = h.policyManager.ForLevel(request.User.Level)
+ 	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	ctx, release, err := xuifeatures.AdmitConnection(ctx, cancel, iConn, inbound.Tag, account.ID.String(), request.User.Email)
++	if err != nil {
++		return newError("x-ui connection denied").Base(err).AtInfo()
++	}
++	defer release()
+ 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+ 	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
+ 
+@@ -545,8 +552,8 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
+ 			//TODO enable splice
+ 			ctx = session.ContextWithInbound(ctx, nil)
+ 			if requestAddons.Flow == vless.XRV {
+-				err = encoding.XtlsRead(clientReader, serverWriter, timer, netConn, rawConn, counter, ctx, account.ID.Bytes(), 
+-				&numberOfPacketToFilter, &enableXtls, &isTLS12orAbove, &isTLS, &cipher, &remainingServerHello)
++				err = encoding.XtlsRead(clientReader, serverWriter, timer, netConn, rawConn, counter, ctx, account.ID.Bytes(),
++					&numberOfPacketToFilter, &enableXtls, &isTLS12orAbove, &isTLS, &cipher, &remainingServerHello)
+ 			} else {
+ 				err = encoding.ReadV(clientReader, serverWriter, timer, iConn.(*xtls.Conn), rawConn, counter, ctx)
+ 			}
+@@ -600,7 +607,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
+ 			if statConn != nil {
+ 				counter = statConn.WriteCounter
+ 			}
+-			err = encoding.XtlsWrite(serverReader, clientWriter, timer, netConn, counter, ctx, &userUUID, &numberOfPacketToFilter, 
++			err = encoding.XtlsWrite(serverReader, clientWriter, timer, netConn, counter, ctx, &userUUID, &numberOfPacketToFilter,
+ 				&enableXtls, &isTLS12orAbove, &isTLS, &cipher, &remainingServerHello)
+ 		} else {
+ 			// from serverReader.ReadMultiBuffer to clientWriter.WriteMultiBufer
+diff --git a/proxy/vmess/inbound/inbound.go b/proxy/vmess/inbound/inbound.go
+index 00b07f1..df56530 100644
+--- a/proxy/vmess/inbound/inbound.go
++++ b/proxy/vmess/inbound/inbound.go
+@@ -9,6 +9,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
++	"github.com/xtls/xray-core/app/xuifeatures"
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+@@ -292,6 +293,12 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
+ 	sessionPolicy = h.policyManager.ForLevel(request.User.Level)
+ 
+ 	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	ctx, release, err := xuifeatures.AdmitConnection(ctx, cancel, iConn, inbound.Tag, request.User.Account.(*vmess.MemoryAccount).ID.String(), request.User.Email)
++	if err != nil {
++		return newError("x-ui connection denied").Base(err).AtInfo()
++	}
++	defer release()
+ 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+ 
+ 	ctx = policy.ContextWithBufferPolicy(ctx, sessionPolicy.Buffer)
+diff --git a/transport/internet/websocket/connection.go b/transport/internet/websocket/connection.go
+index ca53b61..4cd01c3 100644
+--- a/transport/internet/websocket/connection.go
++++ b/transport/internet/websocket/connection.go
+@@ -1,11 +1,16 @@
+ package websocket
+ 
+ import (
++	"context"
++	"encoding/binary"
+ 	"io"
+ 	"net"
++	"net/netip"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/gorilla/websocket"
++	"github.com/xtls/xray-core/app/xuifeatures"
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/serial"
+@@ -15,9 +20,11 @@ var _ buf.Writer = (*connection)(nil)
+ 
+ // connection is a wrapper for net.Conn over WebSocket connection.
+ type connection struct {
+-	conn       *websocket.Conn
+-	reader     io.Reader
+-	remoteAddr net.Addr
++	conn         *websocket.Conn
++	reader       io.Reader
++	remoteAddr   net.Addr
++	xuiForwarded []string
++	xuiActivity  func()
+ }
+ 
+ func newConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Reader) *connection {
+@@ -37,6 +44,9 @@ func (c *connection) Read(b []byte) (int, error) {
+ 		}
+ 
+ 		nBytes, err := reader.Read(b)
++		if nBytes > 0 && c.xuiActivity != nil {
++			c.xuiActivity()
++		}
+ 		if errors.Cause(err) == io.EOF {
+ 			c.reader = nil
+ 			continue
+@@ -58,6 +68,48 @@ func (c *connection) getReader() (io.Reader, error) {
+ 	return reader, nil
+ }
+ 
++func (c *connection) XUISource() netip.Addr {
++	return xuifeatures.Current.Source(c.conn.RemoteAddr(), c.xuiForwarded)
++}
++
++func (c *connection) XUIRevoke() {
++	// Stop the transport immediately before its IP slot is reassigned.
++	_ = c.conn.Close()
++}
++
++func (c *connection) XUIWatch(ctx context.Context, touch func()) {
++	c.xuiActivity = touch
++	var pending atomic.Uint64
++	c.conn.SetPongHandler(func(body string) error {
++		if len(body) == 8 {
++			sequence := binary.BigEndian.Uint64([]byte(body))
++			if sequence != 0 && pending.CompareAndSwap(sequence, 0) {
++				touch()
++			}
++		}
++		return nil
++	})
++	go func() {
++		ticker := time.NewTicker(xuifeatures.Heartbeat)
++		defer ticker.Stop()
++		var sequence uint64
++		var body [8]byte
++		for {
++			select {
++			case <-ctx.Done():
++				return
++			case <-ticker.C:
++				sequence++
++				binary.BigEndian.PutUint64(body[:], sequence)
++				pending.Store(sequence)
++				if err := c.conn.WriteControl(websocket.PingMessage, body[:], time.Now().Add(3*time.Second)); err != nil {
++					return
++				}
++			}
++		}
++	}()
++}
++
+ // Write implements io.Writer.
+ func (c *connection) Write(b []byte) (int, error) {
+ 	if err := c.conn.WriteMessage(websocket.BinaryMessage, b); err != nil {
+diff --git a/transport/internet/websocket/hub.go b/transport/internet/websocket/hub.go
+index c0cf344..f540f81 100644
+--- a/transport/internet/websocket/hub.go
++++ b/transport/internet/websocket/hub.go
+@@ -66,7 +66,9 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
+ 		}
+ 	}
+ 
+-	h.ln.addConn(newConnection(conn, remoteAddr, extraReader))
++	client := newConnection(conn, remoteAddr, extraReader)
++	client.xuiForwarded = request.Header.Values("X-Forwarded-For")
++	h.ln.addConn(client)
+ }
+ 
+ type Listener struct {

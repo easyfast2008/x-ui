@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -46,5 +47,15 @@ func IsDebug() bool {
 }
 
 func GetDBPath() string {
+	if dir := os.Getenv("XUI_DB_DIR"); dir != "" {
+		return filepath.Join(dir, GetName()+".db")
+	}
 	return fmt.Sprintf("/etc/%s/%s.db", GetName(), GetName())
+}
+
+func GetAuditDir() string {
+	if dir := os.Getenv("XUI_AUDIT_DIR"); dir != "" {
+		return dir
+	}
+	return filepath.Join(filepath.Dir(GetDBPath()), "abuse-audit")
 }

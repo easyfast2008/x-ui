@@ -94,30 +94,11 @@ before_show_menu() {
 }
 
 install() {
-    bash <(curl -Ls https://raw.githubusercontent.com/hossinasaadi/x-ui/main/install.sh)
-    if [[ $? == 0 ]]; then
-        if [[ $# == 0 ]]; then
-            start
-        else
-            start 0
-        fi
-    fi
+    LOGE "Use the bundled install-test.sh and matching archive on a fresh test server."
 }
 
 update() {
-    confirm "This function will forcefully reinstall the latest version, and the data will not be lost. Do you want to continue?" "n"
-    if [[ $? != 0 ]]; then
-        LOGE "Cancelled"
-        if [[ $# == 0 ]]; then
-            before_show_menu
-        fi
-        return 0
-    fi
-    bash <(curl -Ls https://raw.githubusercontent.com/hossinasaadi/x-ui/main/install.sh)
-    if [[ $? == 0 ]]; then
-        LOGI "Update is complete, Panel has automatically restarted "
-        exit 0
-    fi
+    LOGE "Install a matched x-ui and Xray release from github.com/easyfast2008/x-ui."
 }
 
 uninstall() {
@@ -302,14 +283,10 @@ install_bbr() {
 }
 
 update_shell() {
-    wget -O /usr/bin/x-ui -N --no-check-certificate https://github.com/hossinasaadi/x-ui/raw/main/x-ui.sh
-    if [[ $? != 0 ]]; then
-        echo ""
-        LOGE "Failed to download script，Please check whether the machine can connect Github"
-        before_show_menu
+    if command install -m 0755 /usr/local/x-ui/x-ui.sh /usr/bin/x-ui; then
+        LOGI "Restored the control script from the installed release."
     else
-        chmod +x /usr/bin/x-ui
-        LOGI "Upgrade script succeeded，Please rerun the script" && exit 0
+        LOGE "Could not restore the bundled control script."
     fi
 }
 
@@ -613,6 +590,10 @@ if [[ $# > 0 ]]; then
         ;;
     "v2-ui")
         check_install 0 && migrate_v2_ui 0
+        ;;
+    "audit")
+        shift
+        exec /usr/local/x-ui/x-ui audit "$@"
         ;;
     "update")
         check_install 0 && update 0

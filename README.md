@@ -28,18 +28,8 @@ xray panel supporting multi-protocol, **Multi-lang (English,Chinese)**, **IP Res
 - For more advanced configuration items, please refer to the panel
 
 # Enable IP Restrictions Per Inbound
-`!!! NO NEED TO DO THIS IF YOU HAVE FRESH INSTALL`
 
-1 - open panel settings and tab xray related settings find `"api": ` and put bellow code just before it :
- ```json
- "log": {
-    "loglevel": "warning", 
-    "access": "./access.log"
-  }, 
-```
-- change access log path as you want
-
-2 - add **IP limit and Unique Email** for inbound(vmess & vless)
+See [managed IP limits and abuse audit](TESTING.md#ip-limits).
 
 # Enable Multi User Traffic & Exprire Day
 ![Screenshot from 2022-11-15 07-43-58](https://user-images.githubusercontent.com/16622377/201922652-111ff5b8-272b-49f5-a656-d6f57d79eaed.png)
@@ -82,31 +72,9 @@ find this in config :
   "routing": {
 ```
  restart panel
-# Install & Upgrade
+# Install a Test Build
 
-```
-bash <(curl -Ls https://raw.githubusercontent.com/HexaSoftwareTech/x-ui/master/install.sh)
-```
-
-## Manual install & upgrade
-
-1. First download the latest compressed package from https://github.com/HexaSoftwareTech/x-ui/releases , generally choose Architecture `amd64`
-2. Then upload the compressed package to the server's `/root/` directory and `root` rootlog in to the server with user
-
-> If your server cpu architecture is not `amd64` replace another architecture
-
-```
-cd /root/
-rm x-ui/ /usr/local/x-ui/ /usr/bin/x-ui -rf
-tar zxvf x-ui-linux-amd64.tar.gz
-chmod +x x-ui/x-ui x-ui/bin/xray-linux-* x-ui/x-ui.sh
-cp x-ui/x-ui.sh /usr/bin/x-ui
-cp -f x-ui/x-ui.service /etc/systemd/system/
-mv x-ui/ /usr/local/
-systemctl daemon-reload
-systemctl enable x-ui
-systemctl restart x-ui
-```
+Use the [managed test build instructions](TESTING.md) to install a package from this fork.
 
 ## Install using docker
 
