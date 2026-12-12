@@ -286,6 +286,7 @@ def run(root, archive):
                         relay_client["inbounds"][0]["port"] = port
                         relay_client["outbounds"][0]["settings"]["vnext"][0]["port"] = relay.server_address[1]
                         launch(root, xray, "vmess-relay", relay_client, port, clients_env, processes)
+                        wait_handoff(port, echo_port)
                         with connect_socks(port, echo_port) as holder:
                             assert echo(holder) == b"managed-xui"
                             relay.loss.set()

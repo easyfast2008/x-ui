@@ -4,7 +4,7 @@ The test package includes this panel and a patched Xray **1.6.6** built from the
 
 ## Install on a fresh Linux systemd server
 
-Download the Linux archive for your architecture and its `.sha256` file from the branch's successful GitHub Actions run. Alternatively, tag the tested commit with a `v` tag to let the release workflow prepare a draft.
+Use the Linux archive and checksum supplied for the test build, or build the archive locally with the commands below. Where GitHub Actions is enabled, a successful packaging run provides the same archive format. A `v` tag prepares a draft release.
 
 ```bash
 sha256sum -c x-ui-linux-amd64.tar.gz.sha256
