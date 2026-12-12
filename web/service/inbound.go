@@ -1,14 +1,15 @@
 package service
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 	"x-ui/database"
-	"encoding/json"
 	"x-ui/database/model"
-	"x-ui/util/common"
 	"x-ui/xray"
-	"x-ui/logger"
 
 	"gorm.io/gorm"
 )
@@ -36,288 +37,195 @@ func (s *InboundService) GetAllInbounds() ([]*model.Inbound, error) {
 	return inbounds, nil
 }
 
-func (s *InboundService) checkPortExist(port int, ignoreId int) (bool, error) {
-	db := database.GetDB()
-	db = db.Model(model.Inbound{}).Where("port = ?", port)
-	if ignoreId > 0 {
-		db = db.Where("id != ?", ignoreId)
-	}
-	var count int64
-	err := db.Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
-func (s *InboundService) getClients(inbound *model.Inbound) ([]model.Client, error) {
-	settings := map[string][]model.Client{}
-	json.Unmarshal([]byte(inbound.Settings), &settings)
-	if settings == nil {
-		return nil, fmt.Errorf("Setting is null")
-	}
-
-	clients := settings["clients"]
-	if clients == nil {
+func getClients(inbound *model.Inbound) ([]model.Client, error) {
+	if inbound.Protocol != model.VMess && inbound.Protocol != model.VLESS && inbound.Protocol != model.Trojan {
 		return nil, nil
 	}
-	return clients, nil
+	var settings struct {
+		Clients []model.Client `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(inbound.Settings), &settings); err != nil {
+		return nil, errors.New("invalid client settings")
+	}
+	return settings.Clients, nil
 }
 
-func (s *InboundService) checkEmailsExist(emails map[string] bool, ignoreId int) (string, error) {
-	db := database.GetDB()
-	var inbounds []*model.Inbound 
-	db = db.Model(model.Inbound{}).Where("Protocol in ?", []model.Protocol{model.VMess, model.VLESS})
-	if (ignoreId > 0) {
-		db = db.Where("id != ?", ignoreId)
-	}
-	db = db.Find(&inbounds)
-	if db.Error != nil {
-		return "", db.Error
-	}
-
-	for _, inbound := range inbounds {
-		clients, err := s.getClients(inbound)
-		if err != nil {
-			return "", err
-		}
-
-		for _, client := range clients {
-			if emails[client.Email] {
-				return client.Email, nil
-			}
-		}
-	}
-	return "", nil
-}
-
-func (s *InboundService) checkEmailExistForInbound(inbound *model.Inbound) (string, error) {
-	clients, err := s.getClients(inbound)
-	if err != nil {
-		return "", err
-	}
-	emails := make(map[string] bool)
-	for _, client := range clients {
-		if (client.Email != "") {
-			if emails[client.Email] {
-				return client.Email, nil
-			}
-			emails[client.Email] = true;
-		}
-	}
-	return s.checkEmailsExist(emails, inbound.Id)
-}
-
-func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound,error) {
-	exist, err := s.checkPortExist(inbound.Port, 0)
-	if err != nil {
-		return inbound, err
-	}
-	if exist {
-		return inbound, common.NewError("端口已存在:", inbound.Port)
-	}
-
-	existEmail, err := s.checkEmailExistForInbound(inbound)
-	if err != nil {
-		return inbound, err
-	}
-	if existEmail != "" {
-		return inbound, common.NewError("Duplicate email:", existEmail)
-	}
-
-	db := database.GetDB()
-
-	err = db.Save(inbound).Error
-	if err == nil {
-		s.UpdateClientStat(inbound.Id,inbound.Settings)
-	}
-	return inbound, err
+func (s *InboundService) AddInbound(in *model.Inbound) (*model.Inbound, error) {
+	err := s.AddInbounds([]*model.Inbound{in})
+	return in, err
 }
 
 func (s *InboundService) AddInbounds(inbounds []*model.Inbound) error {
-	for _, inbound := range inbounds {
-		exist, err := s.checkPortExist(inbound.Port, 0)
-		if err != nil {
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		for _, in := range inbounds {
+			in.Id = 0
+			in.ClientStats = nil
+			if err := tx.Omit("ClientStats").Create(in).Error; err != nil {
+				return err
+			}
+			if err := syncLegacyStats(tx, in); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *InboundService) DelInbound(owner, id int) error {
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		result := tx.Where("id = ? AND user_id = ?", id, owner).Delete(&model.Inbound{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Where("inbound_id = ?", id).Delete(&xray.ClientTraffic{}).Error
+	})
+}
+
+func (s *InboundService) GetInbound(owner, id int) (*model.Inbound, error) {
+	var in model.Inbound
+	err := database.GetDB().Preload("ClientStats").Where("user_id = ? AND id = ?", owner, id).First(&in).Error
+	return &in, err
+}
+
+func (s *InboundService) UpdateInbound(in *model.Inbound) (*model.Inbound, error) {
+	in.Tag = fmt.Sprintf("inbound-%v", in.Port)
+	in.ClientStats = nil
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.Inbound{}).Where("id = ? AND user_id = ?", in.Id, in.UserId).
+			Select("Up", "Down", "Total", "Remark", "Enable", "ExpiryTime", "Listen", "Port", "Protocol", "Settings", "StreamSettings", "Tag", "Sniffing").Updates(in)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return syncLegacyStats(tx, in)
+	})
+	return in, err
+}
+
+// Legacy form posts replace an entire inbound. Reconcile only the affected
+// rows and never let this path lift a manual suspension.
+func syncLegacyStats(tx *gorm.DB, in *model.Inbound) error {
+	clients, err := getClients(in)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	ids := map[string]bool{}
+	var existing []xray.ClientTraffic
+	if err := tx.Where("inbound_id = ?", in.Id).Find(&existing).Error; err != nil {
+		return err
+	}
+	byEmail := make(map[string]xray.ClientTraffic)
+	for _, st := range existing {
+		byEmail[st.Email] = st
+	}
+	for _, c := range clients {
+		key := strings.ToLower(c.Email)
+		id := strings.ToLower(c.ID)
+		if (in.Protocol != model.Trojan && (ids[id] || id == "")) || c.LimitIP < 0 {
+			return errors.New("invalid or duplicate client")
+		}
+		ids[id] = true
+		if c.Email == "" {
+			continue
+		}
+		if seen[key] {
+			return errors.New("duplicate client email")
+		}
+		seen[key] = true
+		st, ok := byEmail[c.Email]
+		if !ok {
+			var count int64
+			if err := tx.Model(&xray.ClientTraffic{}).Where("email = ? COLLATE NOCASE", c.Email).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != 0 {
+				return errors.New("duplicate client email")
+			}
+			st = xray.ClientTraffic{InboundId: in.Id, Email: c.Email}
+		}
+		delete(byEmail, c.Email)
+		if ok && st.Total == c.TotalGB && st.ExpiryTime == c.ExpiryTime {
+			continue
+		}
+		st.Total, st.ExpiryTime = c.TotalGB, c.ExpiryTime
+		st.Enable = !st.Suspended && eligible(st, time.Now().UnixMilli())
+		st.Revision++
+		if err := tx.Save(&st).Error; err != nil {
 			return err
 		}
-		if exist {
-			return common.NewError("端口已存在:", inbound.Port)
-		}
 	}
-
-	db := database.GetDB()
-	tx := db.Begin()
-	var err error
-	defer func() {
-		if err == nil {
-			tx.Commit()
-		} else {
-			tx.Rollback()
+	for _, st := range byEmail {
+		if st.Suspended {
+			return errors.New("enable suspended client before removing or renaming it")
 		}
-	}()
-
-	for _, inbound := range inbounds {
-		err = tx.Save(inbound).Error
-		if err != nil {
+		if err := tx.Delete(&st).Error; err != nil {
 			return err
 		}
 	}
-
 	return nil
 }
 
-func (s *InboundService) DelInbound(id int) error {
-	db := database.GetDB()
-	return db.Delete(model.Inbound{}, id).Error
+func eligible(st xray.ClientTraffic, now int64) bool {
+	return (st.ExpiryTime <= 0 || st.ExpiryTime > now) &&
+		(st.Total <= 0 || (st.Up < st.Total && st.Down < st.Total-st.Up))
 }
 
-func (s *InboundService) GetInbound(id int) (*model.Inbound, error) {
-	db := database.GetDB()
-	inbound := &model.Inbound{}
-	err := db.Model(model.Inbound{}).First(inbound, id).Error
-	if err != nil {
-		return nil, err
-	}
-	return inbound, nil
+// StatsService resets its counters on read. Serialize collection with billing
+// resets so an in-flight batch cannot be posted after the reset.
+var trafficMu sync.Mutex
+
+func (s *InboundService) CollectTraffic() error {
+	trafficMu.Lock()
+	defer trafficMu.Unlock()
+	return s.collectTraffic()
 }
 
-func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, error) {
-	exist, err := s.checkPortExist(inbound.Port, inbound.Id)
+func (s *InboundService) collectTraffic() error {
+	var core XrayService
+	in, clients, err := core.GetXrayTraffic()
 	if err != nil {
-		return inbound, err
+		return err
 	}
-	if exist {
-		return inbound, common.NewError("端口已存在:", inbound.Port)
-	}
-	
-	existEmail, err := s.checkEmailExistForInbound(inbound)
-	if err != nil {
-		return inbound, err
-	}
-	if existEmail != "" {
-		return inbound, common.NewError("Duplicate email:", existEmail)
-	}
-
-	oldInbound, err := s.GetInbound(inbound.Id)
-	if err != nil {
-		return inbound, err
-	}
-	oldInbound.Up = inbound.Up
-	oldInbound.Down = inbound.Down
-	oldInbound.Total = inbound.Total
-	oldInbound.Remark = inbound.Remark
-	oldInbound.Enable = inbound.Enable
-	oldInbound.ExpiryTime = inbound.ExpiryTime
-	oldInbound.Listen = inbound.Listen
-	oldInbound.Port = inbound.Port
-	oldInbound.Protocol = inbound.Protocol
-	oldInbound.Settings = inbound.Settings
-	oldInbound.StreamSettings = inbound.StreamSettings
-	oldInbound.Sniffing = inbound.Sniffing
-	oldInbound.Tag = fmt.Sprintf("inbound-%v", inbound.Port)
-
-	s.UpdateClientStat(inbound.Id,inbound.Settings)
-	db := database.GetDB()
-	return inbound, db.Save(oldInbound).Error
+	return s.addTraffic(in, clients)
 }
 
-func (s *InboundService) AddTraffic(traffics []*xray.Traffic) (err error) {
-	if len(traffics) == 0 {
+func (s *InboundService) addTraffic(in []*xray.Traffic, clients []*xray.ClientTraffic) error {
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		for _, t := range in {
+			if !t.IsInbound || (t.Up == 0 && t.Down == 0) {
+				continue
+			}
+			if err := tx.Model(&model.Inbound{}).Where("tag = ?", t.Tag).UpdateColumns(map[string]interface{}{
+				"up": gorm.Expr("up + ?", t.Up), "down": gorm.Expr("down + ?", t.Down),
+			}).Error; err != nil {
+				return err
+			}
+		}
+		for _, t := range clients {
+			if t.Email == "" || (t.Up == 0 && t.Down == 0) {
+				continue
+			}
+			// The panel enforces a unique email per node. A late sample for
+			// a removed client must never recreate a row or change its status.
+			if err := tx.Model(&xray.ClientTraffic{}).Where("email = ?", t.Email).UpdateColumns(map[string]interface{}{
+				"up": gorm.Expr("up + ?", t.Up), "down": gorm.Expr("down + ?", t.Down),
+			}).Error; err != nil {
+				return err
+			}
+		}
 		return nil
-	}
-	db := database.GetDB()
-	db = db.Model(model.Inbound{})
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
-		}
-	}()
-	for _, traffic := range traffics {
-		if traffic.IsInbound {
-			err = tx.Where("tag = ?", traffic.Tag).
-				UpdateColumn("up", gorm.Expr("up + ?", traffic.Up)).
-				UpdateColumn("down", gorm.Expr("down + ?", traffic.Down)).
-				Error
-			if err != nil {
-				return
-			}
-		}
-	}
-	return
-}
-func (s *InboundService) AddClientTraffic(traffics []*xray.ClientTraffic) (err error) {
-	if len(traffics) == 0 {
-		return nil
-	}
-	db := database.GetDB()
-	dbInbound := db.Model(model.Inbound{})
-
-	db = db.Model(xray.ClientTraffic{})
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
-		}
-	}()
-	txInbound := dbInbound.Begin()
-	defer func() {
-		if err != nil {
-			txInbound.Rollback()
-		} else {
-			txInbound.Commit()
-		}
-	}()
-
-	for _, traffic := range traffics {
-		inbound := &model.Inbound{}
-
-		err := txInbound.Where("settings like ?", "%" + traffic.Email + "%").First(inbound).Error
-		traffic.InboundId = inbound.Id
-		if err != nil {
-			if err == gorm.ErrRecordNotFound {
-				// delete removed client record
-				clientErr := s.DelClientStat(tx, traffic.Email)
-				logger.Warning(err, traffic.Email,clientErr)
-
-			}
-			continue
-		}
-		// get settings clients
-		settings := map[string][]model.Client{}
-		json.Unmarshal([]byte(inbound.Settings), &settings)
-		clients := settings["clients"]
-		for _, client := range clients {
-			if traffic.Email == client.Email {
-				traffic.ExpiryTime = client.ExpiryTime
-				traffic.Total = client.TotalGB
-			}
-		}
-		if tx.Where("inbound_id = ?", inbound.Id).Where("email = ?", traffic.Email).
-		UpdateColumn("enable", true).
-		UpdateColumn("expiry_time", traffic.ExpiryTime).
-		UpdateColumn("total",traffic.Total).
-		UpdateColumn("up", gorm.Expr("up + ?", traffic.Up)).
-		UpdateColumn("down", gorm.Expr("down + ?", traffic.Down)).RowsAffected == 0 {
-			err = tx.Create(traffic).Error
-		}
-		
-		if err != nil {
-			logger.Warning("AddClientTraffic update data ", err)
-			continue
-		}
-	
-	}
-	return
+	})
 }
 
 func (s *InboundService) DisableInvalidInbounds() (int64, error) {
 	db := database.GetDB()
-	now := time.Now().Unix() * 1000
+	now := time.Now().UnixMilli()
 	result := db.Model(model.Inbound{}).
 		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).
 		Update("enable", false)
@@ -327,7 +235,7 @@ func (s *InboundService) DisableInvalidInbounds() (int64, error) {
 }
 func (s *InboundService) DisableInvalidClients() (int64, error) {
 	db := database.GetDB()
-	now := time.Now().Unix() * 1000
+	now := time.Now().UnixMilli()
 	result := db.Model(xray.ClientTraffic{}).
 		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).
 		Update("enable", false)
@@ -335,40 +243,6 @@ func (s *InboundService) DisableInvalidClients() (int64, error) {
 	count := result.RowsAffected
 	return count, err
 }
-func (s *InboundService) UpdateClientStat(inboundId int, inboundSettings string) (error) {
-	db := database.GetDB()
-
-	// get settings clients
-	settings := map[string][]model.Client{}
-	json.Unmarshal([]byte(inboundSettings), &settings)
-	clients := settings["clients"]
-	for _, client := range clients {
-		result := db.Model(xray.ClientTraffic{}).
-		Where("inbound_id = ? and email = ?", inboundId, client.Email).
-		Updates(map[string]interface{}{"enable": true, "total": client.TotalGB, "expiry_time": client.ExpiryTime})
-		if result.RowsAffected == 0 {
-			clientTraffic := xray.ClientTraffic{}
-			clientTraffic.InboundId = inboundId
-			clientTraffic.Email = client.Email
-			clientTraffic.Total = client.TotalGB
-			clientTraffic.ExpiryTime = client.ExpiryTime
-			clientTraffic.Enable = true
-			clientTraffic.Up = 0
-			clientTraffic.Down = 0
-			db.Create(&clientTraffic)
-		}
-		err := result.Error
-		if err != nil {
-			return err
-		}
-	
-	}
-	return nil
-}
-func (s *InboundService) DelClientStat(tx *gorm.DB, email string) error {
-	return tx.Where("email = ?", email).Delete(xray.ClientTraffic{}).Error
-}
-
 func (s *InboundService) GetInboundClientIps(clientEmail string) (string, error) {
 	db := database.GetDB()
 	InboundClientIps := &model.InboundClientIps{}
@@ -378,7 +252,7 @@ func (s *InboundService) GetInboundClientIps(clientEmail string) (string, error)
 	}
 	return InboundClientIps.Ips, nil
 }
-func (s *InboundService) ClearClientIps(clientEmail string) (error) {
+func (s *InboundService) ClearClientIps(clientEmail string) error {
 	db := database.GetDB()
 
 	result := db.Model(model.InboundClientIps{}).
@@ -386,55 +260,67 @@ func (s *InboundService) ClearClientIps(clientEmail string) (error) {
 		Update("ips", "")
 	err := result.Error
 
-
 	if err != nil {
 		return err
 	}
 	return nil
 }
-func (s *InboundService) ResetClientTraffic(clientEmail string) (error) {
-	db := database.GetDB()
-
-	result := db.Model(xray.ClientTraffic{}).
-		Where("email = ?", clientEmail).
-		Update("up", 0).
-		Update("down", 0)
-
-	err := result.Error
-
-
-	if err != nil {
-		return err
-	}
-	return nil
+func ownedTraffic(db *gorm.DB, owner int, email string) *gorm.DB {
+	return db.Model(&xray.ClientTraffic{}).Where("email = ? AND inbound_id IN (?)", email,
+		db.Model(&model.Inbound{}).Select("id").Where("user_id = ?", owner))
 }
-func (s *InboundService) GetClientTrafficById(uuid string) (traffic *xray.ClientTraffic, err error) {
-	db := database.GetDB()
-	inbound := &model.Inbound{}
-	traffic = &xray.ClientTraffic{}
 
-	err = db.Model(model.Inbound{}).Where("settings like ?", "%" + uuid + "%").First(inbound).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			logger.Warning(err)
-			return nil, err
-		}
-	}
-	traffic.InboundId = inbound.Id
+func (s *InboundService) OwnsClient(owner int, email string) bool {
+	var count int64
+	return ownedTraffic(database.GetDB(), owner, email).Count(&count).Error == nil && count == 1
+}
 
-	// get settings clients
-	settings := map[string][]model.Client{}
-	json.Unmarshal([]byte(inbound.Settings), &settings)
-	clients := settings["clients"]
-	for _, client := range clients {
-		if uuid == client.ID {
-			traffic.Email = client.Email
+func (s *InboundService) ResetClientTraffic(owner int, email string) error {
+	trafficMu.Lock()
+	defer trafficMu.Unlock()
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		var st xray.ClientTraffic
+		if err := ownedTraffic(tx, owner, email).First(&st).Error; err != nil {
+			return err
 		}
+		st.Up, st.Down = 0, 0
+		st.Enable = !st.Suspended && eligible(st, time.Now().UnixMilli())
+		st.Revision++
+		return tx.Save(&st).Error
+	})
+}
+
+func (s *InboundService) GetClientTrafficById(uuid string) (*xray.ClientTraffic, error) {
+	if uuid == "" {
+		return nil, gorm.ErrRecordNotFound
 	}
-	err = db.Model(xray.ClientTraffic{}).Where("email = ?", traffic.Email).First(traffic).Error
+	var matching *xray.ClientTraffic
+	inbounds, err := s.GetAllInbounds()
 	if err != nil {
-		logger.Warning(err)
 		return nil, err
 	}
-	return traffic, err
+	for _, in := range inbounds {
+		clients, err := getClients(in)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range clients {
+			if c.ID != uuid || c.Email == "" {
+				continue
+			}
+			for n, st := range in.ClientStats {
+				if st.Email != c.Email {
+					continue
+				}
+				if matching != nil {
+					return nil, errors.New("ambiguous client")
+				}
+				matching = &in.ClientStats[n]
+			}
+		}
+	}
+	if matching == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return matching, nil
 }

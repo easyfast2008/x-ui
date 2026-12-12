@@ -56,7 +56,7 @@ func TestAccountHandoffIsScopedAndAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer otherInbound.Release()
-	if lease, err := admit("unlimited", second); err != nil || lease != nil {
+	if lease, err := admit("unlimited", second); err != nil || lease == nil || lease.timeout != 0 {
 		t.Fatalf("unlimited account: lease=%v error=%v", lease, err)
 	}
 	l1.Release()
@@ -180,5 +180,44 @@ func TestAuditFlushQueryAndRetention(t *testing.T) {
 	var extra Event
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected two events, got %+v and %v", extra, err)
+	}
+}
+
+func TestLivePolicyRevokesOnlyTheTarget(t *testing.T) {
+	m := testManager(t, exampleConfig, "")
+	addr := netip.MustParseAddr("203.0.113.1")
+	var revoked atomic.Int32
+	_, held, err := m.Authorized("vmess-in", "unlimited", "first", addr, time.Minute, func() { revoked.Add(1) })
+	if err != nil || held == nil || held.timeout != 0 {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	_, sibling, err := m.Authorized("vmess-in", "two", "second", addr, 0, func() { t.Error("wrong account revoked") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sibling.Release()
+	change := Policy{Inbound: "vmess-in", ID: "unlimited", Disabled: true}
+	if m.apply([]Policy{change, {Inbound: "invalid", ID: "unknown"}}) || revoked.Load() != 0 {
+		t.Fatal("partially applied invalid request")
+	}
+	if !m.apply([]Policy{change}) || revoked.Load() != 1 {
+		t.Fatal("unlimited client remained active")
+	}
+	if _, _, err := m.Authorized("vmess-in", "unlimited", "first", addr, 0, nil); err == nil {
+		t.Fatal("suspended client admitted")
+	}
+	change.Disabled = false
+	change.Limit = 1
+	if !m.apply([]Policy{change}) {
+		t.Fatal("enable failed")
+	}
+	_, next, err := m.Authorized("vmess-in", "unlimited", "first", addr, time.Minute, nil)
+	if err != nil || next == nil || next.timeout == 0 {
+		t.Fatal(err)
+	}
+	defer next.Release()
+	if _, _, err := m.Authorized("vmess-in", "unlimited", "first", netip.MustParseAddr("203.0.113.2"), 0, nil); err == nil {
+		t.Fatal("new limit ignored")
 	}
 }

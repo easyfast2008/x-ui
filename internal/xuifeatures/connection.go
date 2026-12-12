@@ -30,6 +30,8 @@ func AdmitConnection(ctx context.Context, cancel context.CancelFunc, conn net.Co
 		cancel()
 		if websocket {
 			ws.XUIRevoke()
+		} else {
+			_ = conn.Close()
 		}
 	})
 	if err != nil {
@@ -39,7 +41,7 @@ func AdmitConnection(ctx context.Context, cancel context.CancelFunc, conn net.Co
 	if lease == nil {
 		return ctx, func() {}, nil
 	}
-	if websocket {
+	if websocket && lease.timeout > 0 {
 		ws.XUIWatch(ctx, lease.Touch)
 	}
 	return ctx, lease.Release, nil

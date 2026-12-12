@@ -59,9 +59,6 @@ func (s *XrayService) GetXrayVersion() string {
 	}
 	return p.GetVersion()
 }
-func RemoveIndex(s []interface{}, index int) []interface{} {
-	return append(s[:index], s[index+1:]...)
-}
 
 func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	templateConfig, err := s.settingService.GetXrayConfigTemplate()
@@ -92,7 +89,9 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		return nil, err
 	}
 
-	s.inboundService.DisableInvalidClients()
+	if _, err := s.inboundService.DisableInvalidClients(); err != nil {
+		return nil, err
+	}
 
 	inbounds, err := s.inboundService.GetAllInbounds()
 	if err != nil {
@@ -102,38 +101,16 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		if !inbound.Enable {
 			continue
 		}
-		// get settings clients
-		settings := map[string]interface{}{}
-		json.Unmarshal([]byte(inbound.Settings), &settings)
-		clients, ok := settings["clients"].([]interface{})
-		if ok {
-			// check users active or not
-
-			clientStats := inbound.ClientStats
-			for _, clientTraffic := range clientStats {
-
-				for index, client := range clients {
-					c := client.(map[string]interface{})
-					if c["email"] == clientTraffic.Email {
-						if !clientTraffic.Enable {
-							clients = RemoveIndex(clients, index)
-							logger.Info("Remove Inbound User", c["email"], "due the expire or traffic limit")
-
-						}
-
-					}
-				}
-
+		disabled := make(map[string]bool)
+		for _, stat := range inbound.ClientStats {
+			if !stat.Enable || stat.Suspended {
+				disabled[stat.Email] = true
 			}
-			settings["clients"] = clients
-			modifiedSettings, err := json.Marshal(settings)
-			if err != nil {
-				return nil, err
-			}
-
-			inbound.Settings = string(modifiedSettings)
 		}
 		inboundConfig := inbound.GenXrayInboundConfig()
+		if err := inboundConfig.PrepareClients(disabled); err != nil {
+			return nil, fmt.Errorf("inbound %d settings: %w", inbound.Id, err)
+		}
 		xrayConfig.InboundConfigs = append(xrayConfig.InboundConfigs, *inboundConfig)
 	}
 	return xrayConfig, nil
@@ -159,8 +136,12 @@ func (s *XrayService) RestartXray(isForce bool) error {
 		return err
 	}
 
-	if p != nil && p.IsRunning() && !isForce && p.GetConfig().Equals(xrayConfig) {
-		return nil
+	if p != nil && p.IsRunning() && !isForce {
+		if ok, err := p.SyncPolicies(xrayConfig); ok {
+			return nil
+		} else if err != nil {
+			logger.Warning("live client sync failed, rebuilding validated core:", err)
+		}
 	}
 	next := xray.NewProcess(xrayConfig)
 	if err := next.Validate(); err != nil {
@@ -185,6 +166,39 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	p = next
 	result = ""
 	return nil
+}
+
+// Apply the latest committed policies only. Structural changes are left
+// to the existing validated reload job.
+func (s *XrayService) SyncClients() {
+	lock.Lock()
+	defer lock.Unlock()
+	if p != nil && p.IsRunning() {
+		cfg, err := s.GetXrayConfig()
+		if err == nil {
+			var applied bool
+			applied, err = p.SyncPolicies(cfg)
+			if applied {
+				return
+			}
+		}
+		if err != nil {
+			logger.Warning("client policies pending:", err)
+		}
+	}
+	s.SetToNeedRestart()
+}
+
+func clientRuntime(tag, id string, limit int, disabled bool) string {
+	lock.RLock()
+	defer lock.RUnlock()
+	if p == nil || !p.IsRunning() {
+		return "offline"
+	}
+	if p.PolicyKnown() && p.GetConfig().HasPolicy(tag, id, limit, disabled) {
+		return "applied"
+	}
+	return "pending"
 }
 
 func (s *XrayService) StopXray() error {

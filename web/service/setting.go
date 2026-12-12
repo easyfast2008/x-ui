@@ -1,7 +1,9 @@
 package service
 
 import (
+	"crypto/rand"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
@@ -12,7 +14,6 @@ import (
 	"x-ui/database/model"
 	"x-ui/logger"
 	"x-ui/util/common"
-	"x-ui/util/random"
 	"x-ui/util/reflect_util"
 	"x-ui/web/entity"
 )
@@ -26,7 +27,7 @@ var defaultValueMap = map[string]string{
 	"webPort":            "54321",
 	"webCertFile":        "",
 	"webKeyFile":         "",
-	"secret":             random.Seq(32),
+	"secret":             "",
 	"webBasePath":        "/",
 	"timeLocation":       "Asia/Shanghai",
 	"tgBotEnable":        "false",
@@ -244,13 +245,20 @@ func (s *SettingService) GetKeyFile() (string, error) {
 
 func (s *SettingService) GetSecret() ([]byte, error) {
 	secret, err := s.getString("secret")
-	if secret == defaultValueMap["secret"] {
-		err := s.saveSetting("secret", secret)
-		if err != nil {
-			logger.Warning("save secret failed:", err)
+	if err != nil {
+		return nil, err
+	}
+	if len(secret) < 64 {
+		var key [32]byte
+		if _, err := rand.Read(key[:]); err != nil {
+			return nil, err
+		}
+		secret = hex.EncodeToString(key[:])
+		if err := s.saveSetting("secret", secret); err != nil {
+			return nil, err
 		}
 	}
-	return []byte(secret), err
+	return []byte(secret), nil
 }
 
 func (s *SettingService) GetBasePath() (string, error) {

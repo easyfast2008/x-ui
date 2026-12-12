@@ -18,7 +18,7 @@ const (
 	ConfigEnv     = "XUI_FEATURES_CONFIG"
 	AuditEnv      = "XUI_AUDIT_DIR"
 	ProxiesEnv    = "XUI_TRUSTED_PROXIES"
-	Marker        = "x-ui connection policy and audit v1"
+	Marker        = "x-ui connection policy and audit v2"
 	SilentTimeout = 60 * time.Second
 	Heartbeat     = 20 * time.Second
 )
@@ -29,13 +29,15 @@ type accountKey struct {
 }
 
 type account struct {
-	limit int
-	mu    sync.Mutex
-	slots map[netip.Addr]map[*Lease]struct{}
+	limit    int
+	disabled bool
+	mu       sync.Mutex
+	slots    map[netip.Addr]map[*Lease]struct{}
 }
 
 type Manager struct {
 	accounts map[accountKey]*account
+	byConfig map[accountKey]*account
 	proxies  []netip.Prefix
 	audit    *Recorder
 }
@@ -79,8 +81,9 @@ func Load(path string, canonical func(string) (string, error), trustedProxies st
 			Protocol string
 			Settings struct {
 				Clients []struct {
-					ID    string
-					Limit int `json:"limitIp"`
+					ID       string
+					Limit    int  `json:"limitIp"`
+					Disabled bool `json:"xuiDisabled"`
 				}
 			}
 		}
@@ -89,7 +92,7 @@ func Load(path string, canonical func(string) (string, error), trustedProxies st
 		return nil, fmt.Errorf("decode managed Xray configuration: %w", err)
 	}
 
-	m := &Manager{accounts: make(map[accountKey]*account)}
+	m := &Manager{accounts: make(map[accountKey]*account), byConfig: make(map[accountKey]*account)}
 	if trustedProxies != "" {
 		for _, raw := range strings.Split(trustedProxies, ",") {
 			prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
@@ -107,18 +110,17 @@ func Load(path string, canonical func(string) (string, error), trustedProxies st
 			if client.Limit < 0 {
 				return nil, fmt.Errorf("negative IP limit in inbound %q", inbound.Tag)
 			}
-			if client.Limit == 0 {
-				continue
-			}
 			id, err := canonical(client.ID)
 			if err != nil {
-				return nil, fmt.Errorf("invalid limited client ID in inbound %q", inbound.Tag)
+				return nil, fmt.Errorf("invalid client ID in inbound %q", inbound.Tag)
 			}
 			key := accountKey{inbound.Tag, id}
 			if _, duplicate := m.accounts[key]; duplicate {
-				return nil, fmt.Errorf("duplicate limited client ID in inbound %q", inbound.Tag)
+				return nil, fmt.Errorf("duplicate client ID in inbound %q", inbound.Tag)
 			}
-			m.accounts[key] = &account{limit: client.Limit, slots: make(map[netip.Addr]map[*Lease]struct{})}
+			state := &account{limit: client.Limit, disabled: client.Disabled, slots: make(map[netip.Addr]map[*Lease]struct{})}
+			m.accounts[key] = state
+			m.byConfig[accountKey{inbound.Tag, client.ID}] = state
 		}
 	}
 	return m, nil
@@ -178,16 +180,22 @@ func (m *Manager) Authorized(inbound, id, email string, source netip.Addr, timeo
 	if state == nil {
 		return client, nil, nil
 	}
-	if !source.IsValid() {
-		return client, nil, fmt.Errorf("cannot determine source IP")
-	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.disabled {
+		return client, nil, fmt.Errorf("account disabled")
+	}
+	if state.limit == 0 {
+		// Track the transport for targeted suspension, without imposing an idle timeout.
+		timeout = 0
+	} else if !source.IsValid() {
+		return client, nil, fmt.Errorf("cannot determine source IP")
+	}
 
 	now := time.Now()
 	leases := state.slots[source]
 	if leases == nil {
-		if len(state.slots) >= state.limit {
+		if state.limit > 0 && len(state.slots) >= state.limit {
 			for _, current := range state.slots {
 				for lease := range current {
 					if lease.timeout > 0 && !now.Before(lease.deadline) {
@@ -263,6 +271,9 @@ func (m *Manager) Active() Snapshot {
 	for _, state := range m.accounts {
 		state.mu.Lock()
 		for ip, leases := range state.slots {
+			if !ip.IsValid() {
+				continue
+			}
 			for lease := range leases {
 				if lease.email == "" {
 					continue

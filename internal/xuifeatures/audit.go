@@ -118,6 +118,9 @@ func (m *Manager) StartAudit(dir string) error {
 		return err
 	}
 	m.audit = r
+	if os.Getenv(ControlEnv) == "3" {
+		go m.serveControl(os.NewFile(3, "panel-control"))
+	}
 	go r.run(m)
 	return nil
 }

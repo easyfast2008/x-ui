@@ -21,7 +21,7 @@ stage=$(mktemp -d /usr/local/xui-test.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 tar -xzf "$archive" -C "$stage" --no-same-owner --no-same-permissions \
     x-ui/x-ui "x-ui/bin/xray-linux-$arch" x-ui/bin/geoip.dat x-ui/bin/geosite.dat x-ui/x-ui.service x-ui/x-ui.sh
-"$stage/x-ui/bin/xray-linux-$arch" version | grep -Fxq 'x-ui connection policy and audit v1'
+"$stage/x-ui/bin/xray-linux-$arch" version | grep -Fxq 'x-ui connection policy and audit v2'
 "$stage/x-ui/x-ui" -v >/dev/null
 
 read -r -p 'Panel port [54321]: ' port

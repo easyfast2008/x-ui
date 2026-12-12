@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,6 +72,7 @@ type process struct {
 	version string
 	apiPort int
 
+	control net.Conn
 	config  *Config
 	lines   *queue.Queue
 	exitErr error
@@ -163,7 +165,7 @@ func (p *process) Validate() error {
 	if !strings.Contains(string(version), xuifeatures.Marker) {
 		return errors.New("Xray must be installed with the matching x-ui release")
 	}
-	candidate, err := p.writeConfig()
+	candidate, err := writeConfig(p.config)
 	if err != nil {
 		return err
 	}
@@ -182,14 +184,14 @@ func (p *process) Validate() error {
 	return nil
 }
 
-func (p *process) writeConfig() (string, error) {
+func writeConfig(config *Config) (string, error) {
 	file, err := os.CreateTemp(filepath.Dir(GetConfigPath()), ".xray-config-*.json")
 	if err != nil {
 		return "", err
 	}
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
-	encodeErr := encoder.Encode(p.config)
+	encodeErr := encoder.Encode(config)
 	closeErr := file.Close()
 	if encodeErr != nil || closeErr != nil {
 		_ = os.Remove(file.Name())
@@ -211,7 +213,7 @@ func (p *process) Start() (err error) {
 	if p.version == "Unknown" {
 		return errors.New("Xray configuration must be validated before starting")
 	}
-	candidate, err := p.writeConfig()
+	candidate, err := writeConfig(p.config)
 	if err != nil {
 		return err
 	}
@@ -221,7 +223,18 @@ func (p *process) Start() (err error) {
 		return err
 	}
 	cmd := exec.Command(GetBinaryPath(), "run", "-c", configPath)
-	cmd.Env = managedEnv(configPath)
+	control, child, err := controlPair()
+	if err != nil {
+		return err
+	}
+	defer child.Close()
+	defer func() {
+		if err != nil {
+			control.Close()
+		}
+	}()
+	cmd.ExtraFiles = []*os.File{child}
+	cmd.Env = append(managedEnv(configPath), xuifeatures.ControlEnv+"=3")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -236,6 +249,7 @@ func (p *process) Start() (err error) {
 		stderr.Close()
 		return err
 	}
+	p.control = control
 	p.cmd = cmd
 	done := make(chan struct{})
 	p.done = done
@@ -263,6 +277,7 @@ func (p *process) Start() (err error) {
 	go func() {
 		readers.Wait()
 		err := cmd.Wait()
+		control.Close()
 		p.mu.Lock()
 		p.exitErr = err
 		close(done)

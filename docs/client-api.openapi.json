@@ -1,0 +1,1025 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "x-ui single-client API",
+    "version": "1.0.0",
+    "description": "Use your configured panel base path as the server URL. Client writes are scoped to one owned inbound on one node. See CLIENT-API.md for receipt and runtime semantics."
+  },
+  "servers": [
+    {
+      "url": "https://panel.example.invalid"
+    }
+  ],
+  "security": [
+    {
+      "panelSession": []
+    }
+  ],
+  "paths": {
+    "/login": {
+      "post": {
+        "operationId": "login",
+        "summary": "Establish a panel session. Check success even on HTTP 200.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "username",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A successful login sets the session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "object",
+                      "nullable": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "success",
+                    "msg",
+                    "obj"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/capabilities": {
+      "get": {
+        "operationId": "getCapabilities",
+        "summary": "Check the API version and supported actions",
+        "responses": {
+          "200": {
+            "description": "Supported client actions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "integer",
+                          "enum": [
+                            1
+                          ]
+                        },
+                        "protocols": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "clientActions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "receiptDays": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "version",
+                        "protocols",
+                        "clientActions",
+                        "receiptDays"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "success",
+                    "msg",
+                    "obj"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/lookup": {
+      "post": {
+        "operationId": "lookupClient",
+        "summary": "Read the current account and version",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/operation": {
+      "post": {
+        "operationId": "operationClient",
+        "summary": "Read a stored receipt for this account and request ID",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/create": {
+      "post": {
+        "operationId": "createClient",
+        "summary": "Append one new account to the inbound",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "totalGB": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "description": "Absolute quota in bytes. Zero means unlimited on create or update."
+                  },
+                  "expiryTime": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "maximum": 253402300799999,
+                    "description": "UTC Unix milliseconds. Zero means no expiration on create or update."
+                  },
+                  "limitIp": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 65535
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "totalGB",
+                  "expiryTime",
+                  "limitIp"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/update": {
+      "post": {
+        "operationId": "updateClient",
+        "summary": "Set one or more absolute plan fields",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "totalGB": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "description": "Absolute quota in bytes. Zero means unlimited on create or update."
+                  },
+                  "expiryTime": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "maximum": 253402300799999,
+                    "description": "UTC Unix milliseconds. Zero means no expiration on create or update."
+                  },
+                  "limitIp": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 65535
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "totalGB"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "expiryTime"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "limitIp"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/renew": {
+      "post": {
+        "operationId": "renewClient",
+        "summary": "Set a complete usable plan and optionally clear counters",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "totalGB": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1,
+                    "description": "Absolute quota in bytes"
+                  },
+                  "expiryTime": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1,
+                    "maximum": 253402300799999,
+                    "description": "Future Unix timestamp in milliseconds"
+                  },
+                  "limitIp": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "resetTraffic": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion",
+                  "totalGB",
+                  "expiryTime",
+                  "limitIp",
+                  "resetTraffic"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/disable": {
+      "post": {
+        "operationId": "disableClient",
+        "summary": "Suspend the client and revoke its sessions",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/enable": {
+      "post": {
+        "operationId": "enableClient",
+        "summary": "Clear suspension if the client and inbound are eligible",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/reset-traffic": {
+      "post": {
+        "operationId": "resetTrafficClient",
+        "summary": "Zero only this client's traffic counters",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "panelSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "session"
+      }
+    },
+    "schemas": {
+      "Traffic": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "inboundId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "email": {
+            "type": "string"
+          },
+          "enable": {
+            "type": "boolean"
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "up": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "down": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expiryTime": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "inboundId",
+          "email",
+          "enable",
+          "suspended",
+          "total",
+          "up",
+          "down",
+          "expiryTime"
+        ]
+      },
+      "Result": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "lookup",
+              "operation",
+              "create",
+              "update",
+              "renew",
+              "disable",
+              "enable",
+              "reset-traffic"
+            ]
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Nonzero, hyphenated UUID."
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "runtime": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "offline",
+              "historical"
+            ]
+          },
+          "inboundEnabled": {
+            "type": "boolean"
+          },
+          "limitIp": {
+            "type": "integer"
+          },
+          "traffic": {
+            "$ref": "#/components/schemas/Traffic"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "active",
+              "expired",
+              "quota",
+              "suspended",
+              "disabled",
+              "inbound_disabled"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "operation",
+          "at",
+          "version",
+          "replayed",
+          "runtime",
+          "inboundEnabled",
+          "limitIp",
+          "traffic",
+          "reason"
+        ]
+      },
+      "Success": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "msg": {
+            "type": "string"
+          },
+          "obj": {
+            "$ref": "#/components/schemas/Result"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "success",
+          "msg",
+          "obj"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "msg": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "obj": {
+            "type": "object",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "success",
+          "msg",
+          "code",
+          "obj"
+        ]
+      }
+    }
+  }
+}

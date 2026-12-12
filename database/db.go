@@ -70,6 +70,21 @@ func InitDB(dbPath string) error {
 		return err
 	}
 
+	// Serialize SQLite writers and keep read/modify/write transactions on
+	// one connection. Nested database work must use the provided tx.
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	// The pinned SQLite driver cannot ALTER an old table to add a foreign
+	// key. Preserve its constraints while adding the two new columns.
+	if db.Migrator().HasTable(&xray.ClientTraffic{}) {
+		db.Config.DisableForeignKeyConstraintWhenMigrating = true
+	}
+	if err = db.AutoMigrate(&model.ClientOperation{}); err != nil {
+		return err
+	}
 	err = initUser()
 	if err != nil {
 		return err

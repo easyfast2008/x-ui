@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"embed"
 	"html/template"
@@ -168,7 +169,13 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	}
 	assetsBasePath := basePath + "assets/"
 
-	store := cookie.NewStore(secret)
+	encryption := sha256.Sum256(append([]byte("x-ui cookie encryption:"), secret...))
+	store := cookie.NewStore(secret, encryption[:])
+	cert, err := s.settingService.GetCertFile()
+	if err != nil {
+		return nil, err
+	}
+	store.Options(sessions.Options{Path: basePath, HttpOnly: true, Secure: cert != "", MaxAge: 86400, SameSite: http.SameSiteLaxMode})
 	engine.Use(sessions.Sessions("session", store))
 	engine.Use(func(c *gin.Context) {
 		c.Set("base_path", basePath)
@@ -271,7 +278,7 @@ func (s *Server) initI18n(engine *gin.Engine) error {
 		})
 	}
 
-	engine.FuncMap["i18n"]  = I18n;
+	engine.FuncMap["i18n"] = I18n
 
 	engine.Use(func(c *gin.Context) {
 		//accept := c.GetHeader("Accept-Language")
@@ -286,7 +293,7 @@ func (s *Server) initI18n(engine *gin.Engine) error {
 
 		localizer = i18n.NewLocalizer(bundle, lang)
 		c.Set("localizer", localizer)
-		c.Set("I18n" , I18n)
+		c.Set("I18n", I18n)
 		c.Next()
 	})
 
@@ -298,6 +305,13 @@ func (s *Server) startTask() {
 	if err != nil {
 		logger.Warning("start xray failed:", err)
 	}
+	prune := func() {
+		if err := s.inboundService.PruneReceipts(); err != nil {
+			logger.Warning("prune client receipts failed:", err)
+		}
+	}
+	prune()
+	s.cron.AddFunc("@every 1h", prune)
 	// 每 30 秒检查一次 xray 是否在运行
 	s.cron.AddJob("@every 30s", job.NewCheckXrayRunningJob())
 
@@ -309,7 +323,6 @@ func (s *Server) startTask() {
 
 	// 每 30 秒检查一次 inbound 流量超出和到期的情况
 	s.cron.AddJob("@every 30s", job.NewCheckInboundJob())
-
 
 	// 每一天提示一次流量情况,上海时间8点30
 	var entry cron.EntryID

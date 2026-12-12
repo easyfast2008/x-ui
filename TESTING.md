@@ -22,6 +22,10 @@ sudo bash x-ui/install-test.sh "$PWD/x-ui-linux-amd64.tar.gz"
 
 The installer prompts for a port and generates an admin password. Keep the test panel on a trusted network or use an SSH tunnel to reach it. It requires `systemd`, GNU tar and OpenSSL.
 
+## Client management
+
+Read the [v1 client API guide](docs/CLIENT-API.md), import the [OpenAPI specification](docs/client-api.openapi.json) or use the [.NET 8 example](examples/dotnet/XuiClientApi.cs). The managed core handles suspension, reactivation and IP-limit changes for an existing account without a routine core restart. Creating a client changes the authentication configuration and can restart Xray. See the guide for pending writes and recovery.
+
 ## IP limits
 
 Set **IP Limit** on each VMess or VLESS client. `0` gives unlimited IPs. Each limit applies to a credential on an inbound on one node. Connections from the same IPv4 or IPv6 address share a slot. The first address admitted holds the slot until its last session closes. A rival address is declined while all slots are occupied.
@@ -46,4 +50,4 @@ The writer keeps a bounded queue so a storage problem doesn't stall proxy traffi
 
 ## Build and verify
 
-Use Go 1.19.13 to build the pinned Xray source. Run `bash scripts/build-release.sh amd64`, then `python3 scripts/smoke-test.py dist/x-ui-linux-amd64.tar.gz` on Linux. For arm64 or s390x cross-builds, install the corresponding GNU C cross-compiler.
+Use Go 1.19.13 to build the pinned Xray source. Run `bash scripts/build-release.sh amd64`, then `python3 scripts/smoke-test.py dist/x-ui-linux-amd64.tar.gz --liveness` on Linux. For arm64 or s390x cross-builds, install the corresponding GNU C cross-compiler.

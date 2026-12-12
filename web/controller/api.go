@@ -3,6 +3,7 @@ package controller
 import (
 	"github.com/gin-gonic/gin"
 )
+
 type APIController struct {
 	BaseController
 
@@ -17,6 +18,7 @@ func NewAPIController(g *gin.RouterGroup) *APIController {
 }
 
 func (a *APIController) initRouter(g *gin.RouterGroup) {
+	clientRoutes(g)
 	g = g.Group("/xui/API/inbounds")
 	g.Use(a.checkLogin)
 
@@ -26,10 +28,9 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	g.POST("/del/:id", a.delInbound)
 	g.POST("/update/:id", a.updateInbound)
 
-	
-	a.inboundController = NewInboundController(g)
+	a.inboundController = &InboundController{}
+	a.inboundController.initRouter(g)
 }
-
 
 func (a *APIController) inbounds(c *gin.Context) {
 	a.inboundController.getInbounds(c)

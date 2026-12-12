@@ -43,6 +43,7 @@ func (a *InboundController) startTask() {
 		if a.xrayService.IsNeedRestartAndSetFalse() {
 			err := a.xrayService.RestartXray(false)
 			if err != nil {
+				a.xrayService.SetToNeedRestart()
 				logger.Error("restart xray failed:", err)
 			}
 		}
@@ -64,7 +65,7 @@ func (a *InboundController) getInbound(c *gin.Context) {
 		jsonMsg(c, I18n(c, "get"), err)
 		return
 	}
-	inbound, err := a.inboundService.GetInbound(id)
+	inbound, err := a.inboundService.GetInbound(session.GetLoginUser(c).Id, id)
 	if err != nil {
 		jsonMsg(c, I18n(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -96,7 +97,7 @@ func (a *InboundController) delInbound(c *gin.Context) {
 		jsonMsg(c, I18n(c, "delete"), err)
 		return
 	}
-	err = a.inboundService.DelInbound(id)
+	err = a.inboundService.DelInbound(session.GetLoginUser(c).Id, id)
 	jsonMsgObj(c, I18n(c, "delete"), id, err)
 	if err == nil {
 		a.xrayService.SetToNeedRestart()
@@ -117,6 +118,8 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 		jsonMsg(c, I18n(c, "pages.inbounds.revise"), err)
 		return
 	}
+	inbound.Id = id
+	inbound.UserId = session.GetLoginUser(c).Id
 	inbound, err = a.inboundService.UpdateInbound(inbound)
 	jsonMsgObj(c, I18n(c, "pages.inbounds.revise"), inbound, err)
 	if err == nil {
@@ -124,6 +127,10 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	}
 }
 func (a *InboundController) getClientIps(c *gin.Context) {
+	if !a.inboundService.OwnsClient(session.GetLoginUser(c).Id, c.Param("email")) {
+		pureJsonMsg(c, false, "Client not found")
+		return
+	}
 	ips, err := a.xrayService.ActiveIPs(c.Param("email"))
 	if err != nil {
 		jsonMsg(c, "Read active IPs", err)
@@ -137,10 +144,11 @@ func (a *InboundController) getClientIps(c *gin.Context) {
 func (a *InboundController) resetClientTraffic(c *gin.Context) {
 	email := c.Param("email")
 
-	err := a.inboundService.ResetClientTraffic(email)
+	err := a.inboundService.ResetClientTraffic(session.GetLoginUser(c).Id, email)
 	if err != nil {
-		jsonMsg(c, "something worng!", err)
+		jsonMsg(c, "Reset client traffic", err)
 		return
 	}
-	jsonMsg(c, "traffic reseted", nil)
+	a.xrayService.SetToNeedRestart()
+	jsonMsg(c, "Traffic reset", nil)
 }

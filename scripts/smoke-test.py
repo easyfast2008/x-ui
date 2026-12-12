@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the bundled Linux core with local VMess/VLESS WebSocket clients."""
 import gzip
+import http.cookiejar
+import sqlite3
+import urllib.error
 import json
 import os
 from pathlib import Path
@@ -131,6 +134,98 @@ def launch(root, binary, name, cfg, port, env, processes):
 
 
 
+def exercise_client_api(root, call, snapshot, attempt, receipts):
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Echo) as destination:
+        destination.daemon_threads = True
+        threading.Thread(target=destination.serve_forever, daemon=True).start()
+        port = destination.server_address[1]
+        for inbound in json.loads((root / "server.json").read_text())["inbounds"]:
+            protocol = inbound["protocol"]
+            target = {key: inbound["settings"]["clients"][0][key] for key in ("id", "email")}
+            if attempt == 0:
+                payload = dict(inbound)
+                for key in ("settings", "streamSettings"):
+                    payload[key] = json.dumps(payload[key])
+                payload["sniffing"] = "{}"
+                response = call("inbounds/add", payload)
+                identifier = response["id"]
+                receipts[protocol] = {"id": identifier}
+            identifier = receipts[protocol]["id"]
+            prefix = f"v1/inbounds/{identifier}/clients/"
+            proxy, rival, sibling = [
+                json.loads((root / f"{protocol}-{i}.json").read_text())["inbounds"][0]["port"]
+                for i in range(3)
+            ]
+            for _ in range(150):
+                before = call(prefix + "lookup", target)
+                if before["runtime"] == "applied":
+                    break
+                time.sleep(0.1)
+            assert before["runtime"] == "applied", before
+            if attempt:
+                assert before["reason"] == "suspended" and denied(proxy, port)
+                saved = call(prefix + "operation", dict(target, requestId=receipts[protocol]["renew"]))
+                assert saved["operation"] == "renew" and saved["replayed"]
+                wait_handoff(sibling, port)
+                continue
+            assert before["reason"] == "active" and before["traffic"]["inboundId"] == identifier
+            assert call(prefix + "lookup", b"x" * 8193, 413) == "body_too_large"
+            wait_handoff(proxy, port)
+            pid = json.loads(snapshot.read_text())["pid"]
+            for invalid in [dict(target, extra=True), dict(target, Email="x"),
+                            b'{"id":"x","id":"y"}', b'{}{}', b'{"email":null}']:
+                assert call(prefix + "lookup", invalid, 400) == "invalid_request"
+            assert call(prefix + "lookup", dict(target, id=str(uuid.uuid4())), 404) == "client_not_found"
+
+            def change(name, current, **fields):
+                return call(prefix + name, dict(target, requestId=str(uuid.uuid4()),
+                                                expectedVersion=current["version"], **fields))
+
+            with connect_socks(sibling, port) as survivor, connect_socks(proxy, port) as held:
+                assert echo(survivor) == echo(held) == b"managed-xui"
+                suspended = change("disable", before)
+                assert suspended["runtime"] == "applied" and suspended["traffic"]["suspended"], suspended
+                try:
+                    assert echo(held) != b"managed-xui", "suspended stream still forwards"
+                except OSError:
+                    pass
+                assert denied(proxy, port) and echo(survivor) == b"managed-xui"
+                active = change("enable", suspended)
+                assert active["runtime"] == "applied" and active["reason"] == "active"
+                wait_handoff(proxy, port)
+                renewal = dict(target, expectedVersion=active["version"], requestId=str(uuid.uuid4()),
+                               totalGB=107374182400, expiryTime=int(time.time()*1000)+86400000,
+                               limitIp=2, resetTraffic=True)
+                receipts[protocol]["renew"] = renewal["requestId"]
+                paid = call(prefix + "renew", renewal)
+                assert paid["runtime"] == "applied" and paid["traffic"]["total"] == renewal["totalGB"]
+                assert paid["traffic"]["up"] == paid["traffic"]["down"] == 0
+                assert call(prefix + "renew", renewal)["replayed"]
+                assert call(prefix + "renew", dict(renewal, limitIp=1), 409) == "request_id_conflict"
+                assert call(prefix + "renew", dict(renewal, requestId=str(uuid.uuid4())), 409) == "stale_version"
+                with connect_socks(proxy, port) as holder:
+                    assert echo(holder) == b"managed-xui"
+                    wait_handoff(rival, port)
+                    more = change("update", paid, totalGB=214748364800)
+                    assert echo(holder) == b"managed-xui"
+                    cleared = change("reset-traffic", more)
+                    assert echo(holder) == b"managed-xui"
+                final = change("disable", cleared)
+                assert final["runtime"] == "applied" and denied(proxy, port)
+                assert echo(survivor) == b"managed-xui"
+                assert json.loads(snapshot.read_text())["pid"] == pid
+                assert len(call(f"inbounds/get/{identifier}")["clientStats"]) == 2
+                print(f"{protocol}: verified live suspension, renewal, replay, reset and sibling continuity", flush=True)
+            addition = dict(id=str(uuid.uuid4()), email="extra-" + protocol, requestId=str(uuid.uuid4()),
+                            totalGB=0, expiryTime=0, limitIp=0)
+            created = call(prefix + "create", addition)
+            assert created["runtime"] == "pending" and created["reason"] == "active"
+            assert call(prefix + "create", addition)["replayed"]
+            assert call(prefix + "create", dict(addition, requestId=str(uuid.uuid4())), 409) == "client_exists"
+            assert len(call(f"inbounds/get/{identifier}")["clientStats"]) == 3
+        destination.shutdown()
+
+
 def verify_panel(root, archive):
     panel = root / "panel"
     panel.mkdir()
@@ -152,6 +247,18 @@ def verify_panel(root, archive):
     subprocess.run([executable, "setting", "-username", "testadmin", "-password", password,
                     "-port", str(port)], cwd=panel, env=env, check=True, stdout=subprocess.DEVNULL)
     login = urllib.parse.urlencode({"username": "testadmin", "password": password}).encode()
+    # Restrict the isolated panel to loopback. Permit the test echo destination only
+    # in this temporary database, leaving the packaged routing defaults intact.
+    template = json.loads((Path(__file__).resolve().parents[1] / "web/service/config.json").read_text())
+    template["routing"]["rules"] = template["routing"]["rules"][:1]
+    template["inbounds"][0]["port"] = free_port()
+    with sqlite3.connect(database / "x-ui.db") as db:
+        db.executemany("INSERT INTO settings (key, value) VALUES (?, ?)", [
+            ("webBasePath", "/test/"), ("webListen", "127.0.0.1"), ("xrayTemplateConfig", json.dumps(template))])
+    for name in ("test.key", "test.crt"):
+        (panel / name).write_bytes((root / name).read_bytes())
+    receipts = {}
+    base = f"http://127.0.0.1:{port}/test/"
     snapshot = audit / "active-ips.json"
     previous_pid = None
     for attempt in range(2):
@@ -159,7 +266,24 @@ def verify_panel(root, archive):
             process = subprocess.Popen([executable], cwd=panel, env=env, stdout=log, stderr=log)
         try:
             wait_ready(process, port)
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/login", data=login, timeout=5) as response:
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+            def call(path, payload=None, expected=200):
+                req = urllib.request.Request(base + "xui/API/" + path)
+                if payload is not None:
+                    req.data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                    req.add_header("Content-Type", "application/json")
+                try:
+                    response = opener.open(req, timeout=7)
+                except urllib.error.HTTPError as ex:
+                    response = ex
+                with response:
+                    envelope = json.load(response)
+                    assert response.status == expected and envelope["success"] == (expected == 200), (path, envelope)
+                    return envelope["obj"] if expected == 200 else envelope["code"]
+
+            assert call("v1/capabilities", expected=401) == "login_required"
+            with opener.open(base+"login", data=login, timeout=5) as response:
                 assert json.load(response)["success"], "the test panel rejected its saved credentials"
             for _ in range(100):
                 if snapshot.exists():
@@ -172,6 +296,9 @@ def verify_panel(root, archive):
                 raise RuntimeError("no managed Xray process published an active-IP snapshot")
             config = json.loads((panel / "bin/config.json").read_text())
             assert config["log"]["access"] == "none", config["log"]
+            assert "renew" in call("v1/capabilities")["clientActions"]
+            exercise_client_api(root, call, snapshot, attempt, receipts)
+            previous_pid = json.loads(snapshot.read_text())["pid"]
         except Exception:
             print((panel / "panel.log").read_text()[-4000:], file=sys.stderr)
             raise
@@ -191,7 +318,7 @@ def run(root, archive):
 
     xray = str(root / "xray")
     version = subprocess.check_output([xray, "version"], text=True)
-    assert "Xray 1.6.6" in version and "x-ui connection policy and audit v1" in version, version
+    assert "Xray 1.6.6" in version and "x-ui connection policy and audit v2" in version, version
     subprocess.run(
         [
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -328,6 +455,7 @@ def run(root, archive):
         )
         assert any(json.loads(line)["kind"] == "dial" for line in result.splitlines())
         print("Verified the packaged audit query", flush=True)
+        stop(server)
         verify_panel(root, archive)
     except Exception:
         for file in sorted(root.glob("*.log")):

@@ -2,10 +2,13 @@ package xray
 
 import (
 	"bytes"
+	"x-ui/internal/xuifeatures"
 	"x-ui/util/json_util"
 )
 
 type InboundConfig struct {
+	structural     []byte
+	policies       []xuifeatures.Policy
 	Listen         json_util.RawMessage `json:"listen"` // listen 不能为空字符串
 	Port           int                  `json:"port"`
 	Protocol       string               `json:"protocol"`

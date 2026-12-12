@@ -19,20 +19,7 @@ func (j *XrayTrafficJob) Run() {
 		return
 	}
 
-	traffics, clientTraffics, err := j.xrayService.GetXrayTraffic()
-	if err != nil {
-		logger.Warning("get xray traffic failed:", err)
-		return
+	if err := j.inboundService.CollectTraffic(); err != nil {
+		logger.Warning("collect traffic failed:", err)
 	}
-	err = j.inboundService.AddTraffic(traffics)
-	if err != nil {
-		logger.Warning("add traffic failed:", err)
-	}
-	
-	err = j.inboundService.AddClientTraffic(clientTraffics)
-	if err != nil {
-		logger.Warning("add client traffic failed:", err)
-	}
-
-
 }

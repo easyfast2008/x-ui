@@ -17,7 +17,7 @@ func init() {
 
 func SetLoginUser(c *gin.Context, user *model.User) error {
 	s := sessions.Default(c)
-	s.Set(loginUser, user)
+	s.Set(loginUser, model.User{Id: user.Id, Username: user.Username})
 	return s.Save()
 }
 
@@ -27,7 +27,10 @@ func GetLoginUser(c *gin.Context) *model.User {
 	if obj == nil {
 		return nil
 	}
-	user := obj.(model.User)
+	user, ok := obj.(model.User)
+	if !ok || user.Id <= 0 {
+		return nil
+	}
 	return &user
 }
 
@@ -39,7 +42,7 @@ func ClearSession(c *gin.Context) {
 	s := sessions.Default(c)
 	s.Clear()
 	s.Options(sessions.Options{
-		Path:   "/",
+		Path:   c.GetString("base_path"),
 		MaxAge: -1,
 	})
 	s.Save()
