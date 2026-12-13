@@ -141,11 +141,14 @@ func TestSuspensionSurvivesLegacyTrafficAndRenewal(t *testing.T) {
 	r.Total, r.Expiry, r.LimitIP, r.Reset = &total, &expiry, &limit, &reset
 	_, err = s.Client(1, id, "renew", r)
 	expectError(t, "suspended", err)
-	if err := s.ResetClientTraffic(2, sampleEmail); err == nil {
+	if _, err := s.ResetClientTraffic(2, sampleEmail, in.Version); err == nil {
 		t.Fatal("cross owner reset")
 	}
-	if err := s.ResetClientTraffic(1, sampleEmail); err != nil {
+	if _, err := s.ResetClientTraffic(1, sampleEmail, in.Version); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.ResetClientTraffic(1, sampleEmail, in.Version); err != StaleInbound {
+		t.Fatal("stale reset accepted")
 	}
 	now = s.must(t, id, "lookup", testAccount)
 	if now.Reason != "suspended" || now.Traffic.Down != 0 || now.Traffic.Up != 0 {
@@ -160,7 +163,7 @@ func TestConflictsAndIdentity(t *testing.T) {
 	s, id := newFixture(t)
 	_, err := s.Client(2, id, "lookup", testAccount)
 	expectError(t, "client_not_found", err)
-	if err := s.DelInbound(2, id); err == nil {
+	if err := s.DelInbound(2, id, ""); err == nil {
 		t.Fatal("cross owner delete")
 	}
 	if _, err := s.GetInbound(2, id); err == nil {

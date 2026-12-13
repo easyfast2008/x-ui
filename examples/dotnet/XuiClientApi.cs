@@ -53,11 +53,11 @@ public sealed class XuiClientApi : IDisposable
         public bool? ResetTraffic { get; init; }
     }
 
-    public sealed record TrafficRow(int Id, int InboundId, string Email, bool Enable, bool Suspended,
+    public sealed record TrafficRow(int Id, int InboundId, string Email, bool Enable, bool Suspended, bool Archived,
                                     long Up, long Down, long Total, long ExpiryTime);
     public sealed record Snapshot(string Operation, Guid? RequestId, long At, string Version,
                                   bool Replayed, string Runtime, bool InboundEnabled, int LimitIp,
-                                  TrafficRow Traffic, string Reason);
+                                  TrafficRow Traffic, string Reason, string[]? ActiveIps, Snapshot[]? History);
 
     public async Task LoginAsync(string username, string password, CancellationToken token = default)
     {
@@ -72,12 +72,14 @@ public sealed class XuiClientApi : IDisposable
         using var response = await _http.GetAsync("xui/API/v1/capabilities", token);
         if (response.StatusCode == HttpStatusCode.NotFound) return false;
         var caps = await ReadEnvelopeAsync(response, token);
-        if (caps.GetProperty("version").GetInt32() != 1) return false;
+        if (caps.GetProperty("version").GetInt32() != 1 ||
+            !caps.TryGetProperty("revision", out var revision) || revision.GetInt32() != 3) return false;
         var actions = new HashSet<string>(StringComparer.Ordinal);
         foreach (var value in caps.GetProperty("clientActions").EnumerateArray())
             if (value.GetString() is string name) actions.Add(name);
         return actions.IsSupersetOf(new[] { "lookup", "create", "renew", "operation",
-                                          "disable", "enable", "update", "reset-traffic" });
+                                          "disable", "enable", "update", "reset-traffic",
+                                          "delete", "restore", "disconnect", "sessions", "history" });
     }
 
     public async Task<Snapshot> SendAsync(int inboundId, string action, Command command,
@@ -86,9 +88,10 @@ public sealed class XuiClientApi : IDisposable
         if (inboundId < 1 || command.Id == Guid.Empty || string.IsNullOrWhiteSpace(command.Email))
             throw new ArgumentException("Missing client identity.");
         if (action is not ("lookup" or "create" or "renew" or "operation" or
-                           "disable" or "enable" or "update" or "reset-traffic"))
+                           "disable" or "enable" or "update" or "reset-traffic" or
+                           "delete" or "restore" or "disconnect" or "sessions" or "history"))
             throw new ArgumentException("Unsupported action.");
-        if (action != "lookup" && command.RequestId.GetValueOrDefault() == Guid.Empty)
+        if (action is not ("lookup" or "sessions" or "history") && command.RequestId.GetValueOrDefault() == Guid.Empty)
             throw new ArgumentException("Supply a persisted request ID.");
         var route = FormattableString.Invariant($"xui/API/v1/inbounds/{inboundId}/clients/{action}");
         // ByteArrayContent provides a fixed Content-Length for older reverse proxies.

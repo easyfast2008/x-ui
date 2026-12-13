@@ -6,17 +6,24 @@ The [OpenAPI document](client-api.openapi.json) describes the wire format. The [
 
 1. Configure the panel URL, including any base path and a trailing slash. Use HTTPS or a trusted loopback tunnel. Keep one cookie jar per panel and operator. Disable automatic redirects.
 2. Send form fields `username` and `password` to `POST login`. Check the JSON `success` field even on HTTP 200. Retain the session cookie. Signing in again is necessary after moving from the old cookie format.
-3. Call `GET xui/API/v1/capabilities` with that cookie. Require `success`, `obj.version == 1` and the actions you need in `obj.clientActions`. A 404 can indicate an older panel or a wrong base path. Treat a redirect, HTML or login failure as a configuration or authentication problem.
+3. Call `GET xui/API/v1/capabilities` with that cookie. Require `success`, `obj.version == 1`, `obj.revision == 3` and the actions you need in `obj.clientActions`. A 404 can indicate an older panel or a wrong base path. Treat a redirect, HTML or login failure as a configuration or authentication problem.
 
 Use paths relative to that base URL. For example, a panel at `https://panel.example.invalid/admin/` receives requests at `/admin/xui/API/v1/...`. Keep the account UUID in the JSON body and out of logs. The login grants panel permissions. Keep credentials in a secret store and restrict access to the management interface.
 
 ## Routes
+
+`GET xui/API/v1/system/health` returns `obj.running`, `obj.coreVersion` and `obj.pending` for the process and restart queue. Check individual policies through lookup.
 
 Send `POST xui/API/v1/inbounds/{inboundId}/clients/{action}` with `Content-Type: application/json`. All actions require the exact case-sensitive `email` label and a hyphenated `id` UUID. The inbound must belong to the authenticated operator. The body limit is 8 KiB. Use the specified casing, omit unused fields, and avoid nulls, duplicate fields and numeric strings.
 
 | Action | Additional fields | Effect |
 | --- | --- | --- |
 | `lookup` | None | Reads one account, its counters, eligibility, runtime state and current version |
+| `sessions` | None | Reads sampled IPs in `activeIps`. Treat a missing array as empty and check runtime for availability |
+| `history` | None | Returns the newest 50 retained successful client writes under `history`. An empty list may be omitted. This excludes legacy edits |
+| `disconnect` | `requestId`, `expectedVersion` | Closes this credential’s sessions. An eligible account may immediately reconnect |
+| `delete` | `requestId`, `expectedVersion` | Archives and suspends the credential indefinitely. Its label, UUID, plan and usage remain reserved |
+| `restore` | `requestId`, `expectedVersion` | Restores an archive in suspended state. Review the plan before a separate enable |
 | `create` | `requestId`, `totalGB`, `expiryTime`, `limitIp` | Appends a unique credential with default protocol settings and a new traffic row. VMess uses alterId 0. A structural core reload is scheduled |
 | `update` | `requestId`, `expectedVersion` and at least one of `totalGB`, `expiryTime`, `limitIp` | Edits only supplied fields. A blocked client stays blocked. An unusable new plan disables access |
 | `renew` | `requestId`, `expectedVersion`, `totalGB`, `expiryTime`, `limitIp`, `resetTraffic` | Applies a complete plan and enables an eligible account in one SQLite transaction. Refuses manual suspension. `resetTraffic` must be a boolean |
@@ -73,7 +80,7 @@ A successful response has this shape.
     "limitIp": 2,
     "traffic": {
       "id": 32, "inboundId": 7, "email": "example-42",
-      "enable": true, "suspended": false,
+      "enable": true, "suspended": false, "archived": false,
       "up": 1024, "down": 2048, "total": 107374182400,
       "expiryTime": 1893456000000
     },
@@ -101,7 +108,7 @@ A successful response has this shape.
 | `offline` | The core is down. Check its status and verify again after recovery |
 | `historical` | A receipt reflects a past commit. Use lookup for current state |
 
-Reasons are `active`, `suspended`, `disabled`, `expired`, `quota` or `inbound_disabled`. Expiry and quota checks run periodically. The traffic collector samples every 10 seconds, so a later lookup can show new bytes immediately after a reset. Reset requests drain running-core counters first. The ordinary eligibility job runs every 30 seconds.
+Reasons are `active`, `archived`, `suspended`, `disabled`, `expired`, `quota` or `inbound_disabled`. Expiry and quota checks run periodically. The traffic collector samples every 10 seconds, so a later lookup can show new bytes immediately after a reset. Reset requests drain running-core counters first. The ordinary eligibility job runs every 30 seconds.
 
 Policy-only changes use a private inherited connection to the bundled Xray process. Suspension or changing the IP limit closes that account's sessions. An unchanged limit and an eligible quota or expiry edit preserve sessions. A structural change, including creation, or recovery from a failed control channel can restart Xray and interrupt all clients. Use the paired core and panel together. Disabled credentials remain in the private generated configuration and the managed core enforces their admission status. A stock core launched on that file would not enforce this policy.
 
@@ -112,13 +119,13 @@ A v1 failure looks like `{"success":false,"msg":"stale_version","code":"stale_ve
 | 400, 413, 415 | `invalid_request`, `invalid_inbound`, `body_too_large`, `json_required`. Correct the request |
 | 401 | `login_required`. Renew the session, retaining the original request ID |
 | 404 | `client_not_found` or `operation_not_found`. Recheck panel, owner, inbound, identity and receipt age |
-| 409 | `stale_version`, `request_id_conflict`, `client_exists`, `inconsistent_client`, `suspended`, `ineligible`, `inbound_disabled`. Re-read and resolve the conflict before retrying |
+| 409 | `stale_version`, `request_id_conflict`, `client_exists`, `inconsistent_client`, `suspended`, `archived`, `not_archived`, `ineligible`, `inbound_disabled`. Re-read and resolve the conflict before retrying |
 | 422 | `unsupported_protocol`. Only VMess and VLESS support these actions |
-| 500, 503 | `transaction_failed` or `traffic_unavailable`. Reconcile the original operation and check panel health |
+| 500, 503 | `transaction_failed`, `snapshot_unavailable` or `traffic_unavailable`. Reconcile the original operation and check panel health |
 
 ## .NET integration
 
-The [example client](../examples/dotnet/XuiClientApi.cs) accepts an HTTPS panel URL or an HTTP loopback address. It uses a dedicated cookie jar and throws `PanelException` with the machine-readable code on a rejected JSON response. A timeout or invalid reply after a write requires reconciliation.
+The [C# 12 example client](../examples/dotnet/XuiClientApi.cs) accepts an HTTPS panel URL or an HTTP loopback address. It uses a dedicated cookie jar and throws `PanelException` with the machine-readable code on a rejected JSON response. A timeout or invalid reply after a write requires reconciliation.
 
 ```csharp
 using var panel = new XuiClientApi(panelBaseUri);
@@ -139,4 +146,10 @@ var current = await panel.SendAsync(inboundId, "lookup", read, token);
 // Check current state and reconcile the billing record exactly once.
 ```
 
-The existing list, get, full-inbound update and reset URLs remain available. Full replacements have no v1 version precondition. During migration, route all edits for a managed inbound through one writer to prevent a stale bulk payload overwriting newer client settings.
+## Revision 3 legacy compatibility
+
+Existing full-inbound writers need changes. Read `GET xui/API/inbounds/get/{id}` and keep its top-level inbound `obj.version` distinct from the version returned by a client lookup. A full `POST xui/API/inbounds/update/{id}` requires that version and every field in `protocol, port, enable, remark, total, expiryTime, listen, settings, streamSettings, sniffing`. Use JSON or URL-encoded form fields. Keep nested configuration as JSON strings. The form-only `resetCounters=true` explicitly resets inbound totals for upload and download. Ordinary updates preserve them.
+
+Replacing an inbound cannot remove or rename existing managed clients. Archive an individual client with v1. A full deletion at `POST xui/API/inbounds/del/{id}` requires both `version` and a matching numeric `confirmId`. The legacy button at `POST xui/inbound/resetClientTraffic/{email}` also requires the inbound version. Prefer v1 for a client reset with counter collection and a receipt. A stale version returns 409. Stop, reload and review. Never copy a fresh version onto an old payload.
+
+The panel retains a sensitive pre-change snapshot for accepted whole-inbound replacements and deletions in SQLite for 30 days. Keep independent backups. Read the [copy and rollback procedure](../TESTING.md) before migration.

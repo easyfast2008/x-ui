@@ -281,8 +281,10 @@
                 };
                 await this.submit('/xui/inbound/add', data, inModal);
             },
-            async updateInbound(inbound, dbInbound) {
+            async updateInbound(inbound, dbInbound, resetCounters=false) {
                 const data = {
+                    version: dbInbound.version,
+                    resetCounters,
                     up: dbInbound.up,
                     down: dbInbound.down,
                     total: dbInbound.total,
@@ -309,7 +311,7 @@
                         const inbound = dbInbound.toInbound();
                         dbInbound.up = 0;
                         dbInbound.down = 0;
-                        this.updateInbound(inbound, dbInbound);
+                        this.updateInbound(inbound, dbInbound, true);
                     },
                 });
             },
@@ -319,7 +321,7 @@
                     content: '{{ i18n "pages.inbounds.deleteInboundContent"}}',
                     okText: '{{ i18n "delete"}}',
                     cancelText: '{{ i18n "cancel"}}',
-                    onOk: () => this.submit('/xui/inbound/del/' + dbInbound.id),
+                    onOk: () => this.submit('/xui/inbound/del/' + dbInbound.id, {version:dbInbound.version,confirmId:dbInbound.id}),
                 });
             },
             showQrcode(dbInbound) {

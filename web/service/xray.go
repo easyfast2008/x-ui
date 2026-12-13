@@ -101,14 +101,16 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		if !inbound.Enable {
 			continue
 		}
+		epochs := map[string]int64{}
 		disabled := make(map[string]bool)
 		for _, stat := range inbound.ClientStats {
-			if !stat.Enable || stat.Suspended {
+			epochs[stat.Email] = stat.DisconnectEpoch
+			if !stat.Enable || stat.Suspended || stat.Archived {
 				disabled[stat.Email] = true
 			}
 		}
 		inboundConfig := inbound.GenXrayInboundConfig()
-		if err := inboundConfig.PrepareClients(disabled); err != nil {
+		if err := inboundConfig.PrepareClients(disabled, epochs); err != nil {
 			return nil, fmt.Errorf("inbound %d settings: %w", inbound.Id, err)
 		}
 		xrayConfig.InboundConfigs = append(xrayConfig.InboundConfigs, *inboundConfig)
@@ -189,13 +191,13 @@ func (s *XrayService) SyncClients() {
 	s.SetToNeedRestart()
 }
 
-func clientRuntime(tag, id string, limit int, disabled bool) string {
+func clientRuntime(tag, id string, limit int, disabled bool, epoch int64) string {
 	lock.RLock()
 	defer lock.RUnlock()
 	if p == nil || !p.IsRunning() {
 		return "offline"
 	}
-	if p.PolicyKnown() && p.GetConfig().HasPolicy(tag, id, limit, disabled) {
+	if p.PolicyKnown() && p.GetConfig().HasPolicy(tag, id, limit, disabled, epoch) {
 		return "applied"
 	}
 	return "pending"
@@ -227,3 +229,5 @@ func (s *XrayService) SetToNeedRestart() {
 func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 	return isNeedXrayRestart.CAS(true, false)
 }
+
+func (s *XrayService) Pending() bool { return isNeedXrayRestart.Load() }

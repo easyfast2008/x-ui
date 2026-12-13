@@ -28,6 +28,7 @@ class Msg {
 class DBInbound {
 
     constructor(data) {
+        this.version = "";
         this.id = 0;
         this.userId = 0;
         this.up = 0;

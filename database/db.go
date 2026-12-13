@@ -82,7 +82,7 @@ func InitDB(dbPath string) error {
 	if db.Migrator().HasTable(&xray.ClientTraffic{}) {
 		db.Config.DisableForeignKeyConstraintWhenMigrating = true
 	}
-	if err = db.AutoMigrate(&model.ClientOperation{}); err != nil {
+	if err = db.AutoMigrate(&model.ClientOperation{}, &model.InboundBackup{}); err != nil {
 		return err
 	}
 	err = initUser()

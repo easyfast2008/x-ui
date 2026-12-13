@@ -19,8 +19,8 @@ else
 
     name=x-ui-linux-amd64.tar.gz
     archive="$stage/$name"
-    url="https://github.com/easyfast2008/x-ui/releases/download/client-api-test-2/$name"
-    checksum=fd3f3b5b4f8995f9e84d28a9e60df910faa45a0f669ecb444a686ae204a2490b
+    url="https://github.com/easyfast2008/x-ui/releases/download/client-api-test-3/$name"
+    checksum=5364882a88916d238726233683967e4534cca6f7e2487af9790f752c602bf317
     printf 'Downloading the x-ui test bundle for Linux x86_64...\n'
     curl --fail --silent --show-error --location --retry 3 --output "$archive" "$url"
     (cd "$stage" && printf '%s  %s\n' "$checksum" "$name" | sha256sum --check -)

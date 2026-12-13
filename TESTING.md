@@ -22,6 +22,30 @@ sudo bash x-ui/install-test.sh "$PWD/x-ui-linux-amd64.tar.gz"
 
 The installer prompts for a port and generates an admin password. Keep the test panel on a trusted network or use an SSH tunnel to reach it. It requires `systemd`, GNU tar and OpenSSL.
 
+## Test a restored copy
+
+Use a fresh host with inbound traffic restricted to administrative SSH before installation. The installer starts the blank panel immediately. Stop it before restoring anything. Transfer a consistent, offline SQLite backup over a private channel. Never copy a live main file alone when SQLite has pending journal or WAL state. Keep a separate original and record its SHA-256 digest. These files contain reusable credentials.
+
+From the same source revision, use Python 3 and the following commands in a private directory. The first command checks without editing. The second requires a new output name and prompts for a new lab password.
+
+```bash
+umask 077
+python3 scripts/prepare-copy.py original.db
+python3 scripts/prepare-copy.py original.db --lab --output isolated.db
+```
+
+The check compares each named VMess and VLESS credential with its traffic row. Only an empty-string expiry with a unique matching numeric zero is converted to zero. A nonzero expiry, mismatched quota, duplicate label, missing traffic row or invalid UUID needs review. Other protocols still need manual verification. Without `--lab`, `--output` creates a normalized copy with original settings and credentials.
+
+Lab mode requires one panel owner. It keeps IDs, counters and client credentials. It sets the panel and inbound listeners to IPv4 loopback, uses the default Xray template, disables Telegram, clears panel TLS paths and rotates the panel session secret. Use `lab-admin` on port 54321 via a local SSH tunnel. The built-in API uses 62789. Supply test certificates for TLS inbounds and check every path, external dependency and forwarding rule before starting. Avoid sending real customer traffic to the copy. Treat even this isolated database as confidential.
+
+## Rehearse cutover and rollback
+
+1. Rehearse the full process on a disposable copy. The fresh installer refuses an existing installation. For a future maintenance window, inventory systemd units, environment overrides, core version, data and audit directories, geo files, TLS paths and ownership. Freeze application writes, schedulers and direct panel edits.
+2. Stop the service and verify both processes have exited. Save the original installation, full SQLite state, service files and certificates as one protected set. Verify restoration on another isolated host. Compare counts, IDs, traffic and quota totals before and after preparation.
+3. Stage the verified panel and paired core together in a separate directory. Preserve local settings and use a normalized database copy. Keep the existing installation and original data available for rollback. Update the service working directory and executable together, reload systemd if changed and start behind restricted access.
+4. Verify startup logs, process version, clients, session controls, TLS, IP limits, traffic collection, audit storage and client API revision before reopening writes. Check a test renewal, replay, suspension and later reactivation. Each structural change can interrupt existing connections.
+5. On mismatch, freeze writes and traffic, stop both processes and preserve the failed state and any intervening receipts. Restore the matching original binaries, service definition, credentials, database and settings together. Reconcile all intervening changes and billing before resuming. Older cores ignore managed suspensions and archives. Keep access closed until they are explicitly enforced on the restored version.
+
 ## Client management
 
 Read the [v1 client API guide](docs/CLIENT-API.md), import the [OpenAPI specification](docs/client-api.openapi.json) or use the [.NET 8 example](examples/dotnet/XuiClientApi.cs). The managed core handles suspension, reactivation and IP-limit changes for an existing account without a routine core restart. Creating a client changes the authentication configuration and can restart Xray. See the guide for pending writes and recovery.

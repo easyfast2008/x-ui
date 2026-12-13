@@ -150,6 +150,15 @@ def exercise_client_api(root, call, snapshot, attempt, receipts):
                 response = call("inbounds/add", payload)
                 identifier = response["id"]
                 receipts[protocol] = {"id": identifier}
+                path = f"inbounds/update/{identifier}"
+                original = call(f"inbounds/get/{identifier}")
+                assert call(path, {}, 400) == "incomplete_inbound"
+                form = {k: original[k] for k in ("version", "protocol", "port", "enable", "remark", "total",
+                                                  "expiryTime", "listen", "settings", "streamSettings", "sniffing")}
+                form["remark"] = "checked"
+                call(path, urllib.parse.urlencode(form).encode(), form=True)
+                assert call(path, original, 409) == "stale_inbound"
+                assert call(f"inbounds/get/{identifier}")["remark"] == "checked"
             identifier = receipts[protocol]["id"]
             prefix = f"v1/inbounds/{identifier}/clients/"
             proxy, rival, sibling = [
@@ -183,12 +192,22 @@ def exercise_client_api(root, call, snapshot, attempt, receipts):
 
             with connect_socks(sibling, port) as survivor, connect_socks(proxy, port) as held:
                 assert echo(survivor) == echo(held) == b"managed-xui"
-                suspended = change("disable", before)
-                assert suspended["runtime"] == "applied" and suspended["traffic"]["suspended"], suspended
+                before = change("disconnect", before)
+                assert before["runtime"] == "applied" and before["reason"] == "active"
                 try:
-                    assert echo(held) != b"managed-xui", "suspended stream still forwards"
+                    assert echo(held) != b"managed-xui", "disconnected stream still forwards"
                 except OSError:
                     pass
+                assert echo(survivor) == b"managed-xui"
+                wait_handoff(proxy, port)
+                with connect_socks(proxy, port) as resumed:
+                    assert echo(resumed) == b"managed-xui"
+                    suspended = change("disable", before)
+                    try:
+                        assert echo(resumed) != b"managed-xui", "suspended stream still forwards"
+                    except OSError:
+                        pass
+                assert suspended["runtime"] == "applied" and suspended["traffic"]["suspended"], suspended
                 assert denied(proxy, port) and echo(survivor) == b"managed-xui"
                 active = change("enable", suspended)
                 assert active["runtime"] == "applied" and active["reason"] == "active"
@@ -268,11 +287,11 @@ def verify_panel(root, archive):
             wait_ready(process, port)
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-            def call(path, payload=None, expected=200):
+            def call(path, payload=None, expected=200, form=False):
                 req = urllib.request.Request(base + "xui/API/" + path)
                 if payload is not None:
                     req.data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-                    req.add_header("Content-Type", "application/json")
+                    req.add_header("Content-Type", "application/x-www-form-urlencoded" if form else "application/json")
                 try:
                     response = opener.open(req, timeout=7)
                 except urllib.error.HTTPError as ex:
@@ -318,7 +337,7 @@ def run(root, archive):
 
     xray = str(root / "xray")
     version = subprocess.check_output([xray, "version"], text=True)
-    assert "Xray 1.6.6" in version and "x-ui connection policy and audit v2" in version, version
+    assert "Xray 1.6.6" in version and "x-ui connection policy and audit v3" in version, version
     subprocess.run(
         [
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -386,6 +405,9 @@ def run(root, archive):
                     }
                     launch(root, xray, f"{proto}-{number}", client, port, clients_env, processes)
                     proxies.append(port)
+                # Listening on the local SOCKS port can precede a usable TLS tunnel.
+                # Require a full echo before starting the contention assertions.
+                wait_handoff(proxies[0], echo_port)
                 with connect_socks(proxies[0], echo_port) as holder:
                     assert echo(holder) == b"managed-xui"
                     with connect_socks(proxies[0], echo_port) as same_ip:

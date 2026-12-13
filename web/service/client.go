@@ -30,6 +30,9 @@ type ClientRequest struct {
 }
 
 type ClientResult struct {
+	ActiveIPs []string       `json:"activeIps,omitempty"`
+	History   []ClientResult `json:"history,omitempty"`
+
 	Operation      string             `json:"operation"`
 	RequestID      string             `json:"requestId,omitempty"`
 	At             int64              `json:"at"`
@@ -72,10 +75,10 @@ func (r *ClientRequest) validate(action string) error {
 		strings.ContainsAny(r.Email, ">\r\n\x00") {
 		return invalid
 	}
-	if action != "lookup" && (!uuidPattern.MatchString(r.RequestID) || r.RequestID == "00000000-0000-0000-0000-000000000000") {
+	if !clientRead(action) && (!uuidPattern.MatchString(r.RequestID) || r.RequestID == "00000000-0000-0000-0000-000000000000") {
 		return invalid
 	}
-	if action != "lookup" && action != "operation" && action != "create" && !versionPattern.MatchString(r.ExpectedVersion) {
+	if !clientRead(action) && action != "operation" && action != "create" && !versionPattern.MatchString(r.ExpectedVersion) {
 		return invalid
 	}
 	if r.LimitIP != nil && (*r.LimitIP < 0 || *r.LimitIP > 65535) ||
@@ -94,7 +97,7 @@ func (r *ClientRequest) validate(action string) error {
 		if action == "renew" && (r.Reset == nil || *r.Total == 0 || *r.Expiry == 0) {
 			return invalid
 		}
-	case "lookup", "operation", "disable", "enable", "reset-traffic":
+	case "lookup", "operation", "disable", "enable", "reset-traffic", "delete", "restore", "disconnect", "sessions", "history":
 		if r.Expiry != nil || r.Total != nil || r.LimitIP != nil {
 			return invalid
 		}
@@ -140,7 +143,12 @@ func selectClient(tx *gorm.DB, in *model.Inbound, r ClientRequest, create bool) 
 		return nil, badSettings
 	}
 	for i, raw := range rec.clients {
-		var c model.Client
+		// Decode sibling identities independently. A legacy empty expiry on
+		// another account must not prevent this account's renewal.
+		var c struct {
+			Email string
+			ID    string
+		}
 		if json.Unmarshal(raw, &c) != nil {
 			return nil, badSettings
 		}
@@ -160,7 +168,10 @@ func selectClient(tx *gorm.DB, in *model.Inbound, r ClientRequest, create bool) 
 		if err != nil || !canonicalKeys(fields, "email", "id", "totalGB", "expiryTime", "limitIp") {
 			return nil, badSettings
 		}
-		rec.fields, rec.index, rec.client = fields, i, c
+		if json.Unmarshal(raw, &rec.client) != nil {
+			return nil, badSettings
+		}
+		rec.fields, rec.index = fields, i
 	}
 	var rows []xray.ClientTraffic
 	if err := tx.Where("email = ? COLLATE NOCASE", r.Email).Limit(2).Find(&rows).Error; err != nil {
@@ -202,6 +213,8 @@ func (rec *clientRecord) snapshot(now int64) ClientResult {
 	parent := in.Enable && (in.ExpiryTime <= 0 || in.ExpiryTime > now) && (in.Total <= 0 || (in.Up < in.Total && in.Down < in.Total-in.Up))
 	reason := "active"
 	switch {
+	case st.Archived:
+		reason = "archived"
 	case st.Suspended:
 		reason = "suspended"
 	case st.ExpiryTime > 0 && st.ExpiryTime <= now:
@@ -231,6 +244,23 @@ func (rec *clientRecord) change(tx *gorm.DB, action string, r ClientRequest, now
 	}
 	if action == "renew" && st.Suspended {
 		return &ClientError{409, "suspended"}
+	}
+	if st.Archived && action != "restore" {
+		return &ClientError{409, "archived"}
+	}
+	if action == "restore" {
+		if !st.Archived {
+			return &ClientError{409, "not_archived"}
+		}
+		st.Archived = false
+		st.Suspended = true
+	}
+	if action == "disconnect" {
+		st.DisconnectEpoch++
+	}
+	if action == "delete" {
+		st.Archived = true
+		st.Suspended = true
 	}
 	if action == "disable" {
 		st.Suspended = true
@@ -289,7 +319,7 @@ func (rec *clientRecord) change(tx *gorm.DB, action string, r ClientRequest, now
 		return tx.Create(st).Error
 	}
 	res := tx.Model(&xray.ClientTraffic{}).Where("id = ? AND inbound_id = ? AND email = ?", st.Id, st.InboundId, st.Email).
-		Select("Suspended", "Revision", "Enable", "Up", "Down", "Total", "ExpiryTime").Updates(st)
+		Select("DisconnectEpoch", "Archived", "Suspended", "Revision", "Enable", "Up", "Down", "Total", "ExpiryTime").Updates(st)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -329,7 +359,7 @@ func (s *InboundService) Client(owner, inbound int, action string, r ClientReque
 			return &ClientError{422, "unsupported_protocol"}
 		}
 		now := time.Now().UnixMilli()
-		if action != "lookup" {
+		if !clientRead(action) {
 			var receipt model.ClientOperation
 			err = tx.Where("key = ?", key).First(&receipt).Error
 			if err == nil {
@@ -363,18 +393,36 @@ func (s *InboundService) Client(owner, inbound int, action string, r ClientReque
 			return nil
 		}
 		tag, id = in.Tag, rec.client.ID
-		if action != "lookup" {
+		if !clientRead(action) {
 			if err := rec.change(tx, action, r, now); err != nil {
 				return err
 			}
 		}
 		result = rec.snapshot(now)
 		result.Operation, result.RequestID = action, r.RequestID
-		if action == "lookup" {
+		if action == "history" {
+			var ops []model.ClientOperation
+			if err := tx.Where("subject = ?", subject).Order("created_ms DESC").Limit(50).Find(&ops).Error; err != nil {
+				return err
+			}
+			for _, op := range ops {
+				var row ClientResult
+				if err := json.Unmarshal([]byte(op.Result), &row); err != nil {
+					return err
+				}
+				row.Runtime = "historical"
+				row.Replayed = true
+				result.History = append(result.History, row)
+			}
+		}
+		if clientRead(action) {
 			return nil
 		}
 		data, err := json.Marshal(result)
 		if err != nil {
+			return err
+		}
+		if err := advance(tx, inbound); err != nil {
 			return err
 		}
 		return tx.Create(&model.ClientOperation{Key: key, Subject: subject, Fingerprint: fingerprint, CreatedMS: now, Result: string(data)}).Error
@@ -404,14 +452,29 @@ func (s *InboundService) Client(owner, inbound int, action string, r ClientReque
 		result.Runtime = "historical"
 		return &result, nil
 	}
-	if action != "lookup" {
+	if !clientRead(action) {
 		var core XrayService
 		core.SyncClients()
 	}
-	result.Runtime = clientRuntime(tag, id, result.LimitIP, !result.Traffic.Enable)
+	if action == "sessions" {
+		var core XrayService
+		ips, err := core.ActiveIPs(r.Email)
+		if err != nil {
+			return nil, &ClientError{503, "snapshot_unavailable"}
+		}
+		result.ActiveIPs = ips
+	}
+	result.Runtime = clientRuntime(tag, id, result.LimitIP, !result.Traffic.Enable, result.Traffic.DisconnectEpoch)
 	return &result, nil
 }
 
 func (s *InboundService) PruneReceipts() error {
+	if err := database.GetDB().Where("created_ms < ?", time.Now().Add(-ReceiptLifetime).UnixMilli()).Delete(&model.InboundBackup{}).Error; err != nil {
+		return err
+	}
 	return database.GetDB().Where("created_ms < ?", time.Now().Add(-ReceiptLifetime).UnixMilli()).Delete(&model.ClientOperation{}).Error
+}
+
+func clientRead(action string) bool {
+	return action == "lookup" || action == "sessions" || action == "history"
 }

@@ -18,7 +18,7 @@ const (
 	ConfigEnv     = "XUI_FEATURES_CONFIG"
 	AuditEnv      = "XUI_AUDIT_DIR"
 	ProxiesEnv    = "XUI_TRUSTED_PROXIES"
-	Marker        = "x-ui connection policy and audit v2"
+	Marker        = "x-ui connection policy and audit v3"
 	SilentTimeout = 60 * time.Second
 	Heartbeat     = 20 * time.Second
 )
@@ -31,6 +31,7 @@ type accountKey struct {
 type account struct {
 	limit    int
 	disabled bool
+	epoch    int64
 	mu       sync.Mutex
 	slots    map[netip.Addr]map[*Lease]struct{}
 }
@@ -82,8 +83,9 @@ func Load(path string, canonical func(string) (string, error), trustedProxies st
 			Settings struct {
 				Clients []struct {
 					ID       string
-					Limit    int  `json:"limitIp"`
-					Disabled bool `json:"xuiDisabled"`
+					Limit    int   `json:"limitIp"`
+					Disabled bool  `json:"xuiDisabled"`
+					Epoch    int64 `json:"xuiEpoch"`
 				}
 			}
 		}
@@ -118,7 +120,7 @@ func Load(path string, canonical func(string) (string, error), trustedProxies st
 			if _, duplicate := m.accounts[key]; duplicate {
 				return nil, fmt.Errorf("duplicate client ID in inbound %q", inbound.Tag)
 			}
-			state := &account{limit: client.Limit, disabled: client.Disabled, slots: make(map[netip.Addr]map[*Lease]struct{})}
+			state := &account{limit: client.Limit, disabled: client.Disabled, epoch: client.Epoch, slots: make(map[netip.Addr]map[*Lease]struct{})}
 			m.accounts[key] = state
 			m.byConfig[accountKey{inbound.Tag, client.ID}] = state
 		}

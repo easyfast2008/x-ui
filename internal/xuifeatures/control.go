@@ -14,6 +14,7 @@ type Policy struct {
 	ID       string
 	Limit    int
 	Disabled bool
+	Epoch    int64
 }
 
 func (m *Manager) apply(changes []Policy) bool {
@@ -25,7 +26,7 @@ func (m *Manager) apply(changes []Policy) bool {
 	for _, change := range changes {
 		state := m.byConfig[accountKey{change.Inbound, change.ID}]
 		state.mu.Lock()
-		if change.Disabled || change.Limit != state.limit {
+		if change.Epoch != state.epoch || change.Disabled || change.Limit != state.limit {
 			// A new limit starts with a clean admission order for this account.
 			for _, leases := range state.slots {
 				for lease := range leases {
@@ -33,6 +34,7 @@ func (m *Manager) apply(changes []Policy) bool {
 				}
 			}
 		}
+		state.epoch = change.Epoch
 		state.disabled = change.Disabled
 		state.limit = change.Limit
 		state.mu.Unlock()

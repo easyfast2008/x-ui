@@ -97,7 +97,19 @@ func (a *InboundController) delInbound(c *gin.Context) {
 		jsonMsg(c, I18n(c, "delete"), err)
 		return
 	}
-	err = a.inboundService.DelInbound(session.GetLoginUser(c).Id, id)
+	var confirm struct {
+		Version string `json:"version" form:"version"`
+		Confirm int    `json:"confirmId" form:"confirmId"`
+	}
+	if c.ShouldBind(&confirm) != nil || confirm.Confirm != id {
+		clientFail(c, 400, "confirm_delete")
+		return
+	}
+	err = a.inboundService.DelInbound(session.GetLoginUser(c).Id, id, confirm.Version)
+	if err == service.StaleInbound {
+		clientFail(c, 409, "stale_inbound")
+		return
+	}
 	jsonMsgObj(c, I18n(c, "delete"), id, err)
 	if err == nil {
 		a.xrayService.SetToNeedRestart()
@@ -108,6 +120,10 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		jsonMsg(c, I18n(c, "pages.inbounds.revise"), err)
+		return
+	}
+	if !completeReplacement(c) {
+		clientFail(c, 400, "incomplete_inbound")
 		return
 	}
 	inbound := &model.Inbound{
@@ -121,6 +137,14 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	inbound.Id = id
 	inbound.UserId = session.GetLoginUser(c).Id
 	inbound, err = a.inboundService.UpdateInbound(inbound)
+	if err == service.StaleInbound {
+		clientFail(c, 409, "stale_inbound")
+		return
+	}
+	if err != nil {
+		clientFail(c, 400, "unsafe_replacement")
+		return
+	}
 	jsonMsgObj(c, I18n(c, "pages.inbounds.revise"), inbound, err)
 	if err == nil {
 		a.xrayService.SetToNeedRestart()
@@ -144,11 +168,22 @@ func (a *InboundController) getClientIps(c *gin.Context) {
 func (a *InboundController) resetClientTraffic(c *gin.Context) {
 	email := c.Param("email")
 
-	err := a.inboundService.ResetClientTraffic(session.GetLoginUser(c).Id, email)
+	var request struct {
+		Version string `form:"version" json:"version"`
+	}
+	if c.ShouldBind(&request) != nil || request.Version == "" {
+		clientFail(c, 400, "incomplete_inbound")
+		return
+	}
+	next, err := a.inboundService.ResetClientTraffic(session.GetLoginUser(c).Id, email, request.Version)
+	if err == service.StaleInbound {
+		clientFail(c, 409, "stale_inbound")
+		return
+	}
 	if err != nil {
 		jsonMsg(c, "Reset client traffic", err)
 		return
 	}
-	a.xrayService.SetToNeedRestart()
-	jsonMsg(c, "Traffic reset", nil)
+	a.xrayService.SyncClients()
+	jsonObj(c, gin.H{"version": next}, nil)
 }

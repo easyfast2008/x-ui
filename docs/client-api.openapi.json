@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "x-ui single-client API",
-    "version": "1.0.0",
+    "version": "1.0.3",
     "description": "Use your configured panel base path as the server URL. Client writes are scoped to one owned inbound on one node. See CLIENT-API.md for receipt and runtime semantics."
   },
   "servers": [
@@ -119,6 +119,12 @@
                         },
                         "receiptDays": {
                           "type": "integer"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "enum": [
+                            3
+                          ]
                         }
                       },
                       "additionalProperties": false,
@@ -126,7 +132,8 @@
                         "version",
                         "protocols",
                         "clientActions",
-                        "receiptDays"
+                        "receiptDays",
+                        "revision"
                       ]
                     }
                   },
@@ -828,6 +835,431 @@
           }
         }
       }
+    },
+    "/xui/API/v1/system/health": {
+      "get": {
+        "operationId": "getSystemHealth",
+        "summary": "Check the managed core process and pending restart flag",
+        "responses": {
+          "200": {
+            "description": "Current panel view of Xray",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "object",
+                      "properties": {
+                        "running": {
+                          "type": "boolean"
+                        },
+                        "pending": {
+                          "type": "boolean"
+                        },
+                        "coreVersion": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "running",
+                        "pending",
+                        "coreVersion"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "success",
+                    "msg",
+                    "obj"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/sessions": {
+      "post": {
+        "operationId": "sessionsClient",
+        "summary": "Read recently sampled active IP addresses",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/history": {
+      "post": {
+        "operationId": "historyClient",
+        "summary": "Read the newest 50 retained changes",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/disconnect": {
+      "post": {
+        "operationId": "disconnectClient",
+        "summary": "Close current client sessions without suspending the account",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/delete": {
+      "post": {
+        "operationId": "deleteClient",
+        "summary": "Archive a client and preserve usage",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xui/API/v1/inbounds/{inboundId}/clients/restore": {
+      "post": {
+        "operationId": "restoreClient",
+        "summary": "Return an archived client to suspended status",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Nonzero, hyphenated UUID."
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "email",
+                  "id",
+                  "requestId",
+                  "expectedVersion"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read or committed. Check obj.runtime and obj.reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Reconcile ambiguous writes with the original request ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -878,6 +1310,9 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "archived": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
@@ -890,7 +1325,8 @@
           "total",
           "up",
           "down",
-          "expiryTime"
+          "expiryTime",
+          "archived"
         ]
       },
       "Result": {
@@ -906,7 +1342,12 @@
               "renew",
               "disable",
               "enable",
-              "reset-traffic"
+              "reset-traffic",
+              "sessions",
+              "history",
+              "disconnect",
+              "delete",
+              "restore"
             ]
           },
           "requestId": {
@@ -952,8 +1393,22 @@
               "quota",
               "suspended",
               "disabled",
-              "inbound_disabled"
+              "inbound_disabled",
+              "archived"
             ]
+          },
+          "activeIps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "history": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/Result"
+            }
           }
         },
         "additionalProperties": false,

@@ -16,7 +16,7 @@ import (
 // Keep authentication data in the paired core, even for suspended accounts.
 // Its admission check runs after authentication and before dispatch. The
 // extra fields below are never read from an untrusted client payload.
-func (c *InboundConfig) PrepareClients(disabled map[string]bool) error {
+func (c *InboundConfig) PrepareClients(disabled map[string]bool, epochs map[string]int64) error {
 	if len(c.Settings) == 0 && c.Protocol != "vmess" && c.Protocol != "vless" {
 		return nil
 	}
@@ -54,7 +54,7 @@ func (c *InboundConfig) PrepareClients(disabled map[string]bool) error {
 					return errors.New("invalid client field casing")
 				}
 			}
-			if strings.EqualFold(key, "xuiDisabled") {
+			if strings.EqualFold(key, "xuiDisabled") || strings.EqualFold(key, "xuiEpoch") {
 				delete(client, key)
 			}
 		}
@@ -67,7 +67,7 @@ func (c *InboundConfig) PrepareClients(disabled map[string]bool) error {
 				return err
 			}
 		}
-		c.policies = append(c.policies, xuifeatures.Policy{Inbound: c.Tag, ID: id, Limit: limit, Disabled: disabled[email]})
+		c.policies = append(c.policies, xuifeatures.Policy{Inbound: c.Tag, ID: id, Limit: limit, Disabled: disabled[email], Epoch: epochs[email]})
 		for _, k := range []string{"expiryTime", "totalGB", "limitIp"} {
 			delete(client, k)
 		}
@@ -84,6 +84,7 @@ func (c *InboundConfig) PrepareClients(disabled map[string]bool) error {
 			client := keep[i].(map[string]interface{})
 			client["limitIp"] = policy.Limit
 			client["xuiDisabled"] = policy.Disabled
+			client["xuiEpoch"] = policy.Epoch
 		}
 	}
 	c.Settings, err = json.Marshal(settings)
@@ -114,14 +115,14 @@ func (c *Config) structure() *Config {
 	return &copyConfig
 }
 
-func (c *Config) HasPolicy(tag, id string, limit int, disabled bool) bool {
+func (c *Config) HasPolicy(tag, id string, limit int, disabled bool, epoch int64) bool {
 	for _, in := range c.InboundConfigs {
 		if in.Tag != tag {
 			continue
 		}
 		for _, p := range in.policies {
 			if p.ID == id {
-				return p.Limit == limit && p.Disabled == disabled
+				return p.Limit == limit && p.Disabled == disabled && p.Epoch == epoch
 			}
 		}
 	}

@@ -96,11 +96,11 @@
                 }
             },
             async resetClientTraffic(client,event) {
-                const msg = await HttpUtil.post('/xui/inbound/resetClientTraffic/'+ client.email);
-                if (!msg.success) {
-                    return;
-                }
-                clientStats = this.inbound.clientStats
+                const original = this.dbInbound;
+                const msg = await HttpUtil.post('/xui/inbound/resetClientTraffic/'+ encodeURIComponent(client.email), {version: original.version});
+                if (!msg.success || this.dbInbound !== original) return;
+                original.version = msg.obj.version;
+                const clientStats = this.inbound.clientStats
                 if(clientStats.length > 0)
                 {
                     for (const key in clientStats) {

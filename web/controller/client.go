@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var actions = []string{"lookup", "create", "update", "renew", "disable", "enable", "reset-traffic", "operation"}
+var actions = []string{"lookup", "create", "update", "renew", "disable", "enable", "reset-traffic", "operation", "delete", "restore", "disconnect", "history", "sessions"}
 
 func clientFail(c *gin.Context, status int, code string) {
 	c.AbortWithStatusJSON(status, gin.H{"success": false, "msg": code, "code": code, "obj": nil})
@@ -31,8 +31,12 @@ func clientRoutes(g *gin.RouterGroup) {
 		}
 		c.Next()
 	})
+	v1.GET("/system/health", func(c *gin.Context) {
+		var core service.XrayService
+		jsonObj(c, gin.H{"running": core.IsXrayRunning(), "coreVersion": core.GetXrayVersion(), "pending": core.Pending()}, nil)
+	})
 	v1.GET("/capabilities", func(c *gin.Context) {
-		jsonObj(c, gin.H{"version": 1, "clientActions": actions, "protocols": []string{"vmess", "vless"}, "receiptDays": 30}, nil)
+		jsonObj(c, gin.H{"version": 1, "revision": 3, "clientActions": actions, "protocols": []string{"vmess", "vless"}, "receiptDays": 30}, nil)
 	})
 	for _, name := range actions {
 		action := name
@@ -67,9 +71,9 @@ func clientAction(c *gin.Context, action string) {
 		case "id", "email":
 			allowed = true
 		case "expectedVersion":
-			allowed = action != "create" && action != "lookup" && action != "operation"
+			allowed = action != "create" && action != "lookup" && action != "operation" && action != "sessions" && action != "history"
 		case "requestId":
-			allowed = action != "lookup"
+			allowed = action != "lookup" && action != "sessions" && action != "history"
 		case "limitIp", "totalGB", "expiryTime":
 			allowed = action == "update" || action == "create" || action == "renew"
 		case "resetTraffic":

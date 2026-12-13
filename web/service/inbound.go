@@ -24,6 +24,9 @@ func (s *InboundService) GetInbounds(userId int) ([]*model.Inbound, error) {
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
+	for _, in := range inbounds {
+		in.Version = inboundVersion(in)
+	}
 	return inbounds, nil
 }
 
@@ -71,8 +74,11 @@ func (s *InboundService) AddInbounds(inbounds []*model.Inbound) error {
 	})
 }
 
-func (s *InboundService) DelInbound(owner, id int) error {
+func (s *InboundService) DelInbound(owner, id int, version string) error {
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if _, err := checkedInbound(tx, owner, id, version); err != nil {
+			return err
+		}
 		result := tx.Where("id = ? AND user_id = ?", id, owner).Delete(&model.Inbound{})
 		if result.Error != nil {
 			return result.Error
@@ -87,6 +93,7 @@ func (s *InboundService) DelInbound(owner, id int) error {
 func (s *InboundService) GetInbound(owner, id int) (*model.Inbound, error) {
 	var in model.Inbound
 	err := database.GetDB().Preload("ClientStats").Where("user_id = ? AND id = ?", owner, id).First(&in).Error
+	in.Version = inboundVersion(&in)
 	return &in, err
 }
 
@@ -94,8 +101,20 @@ func (s *InboundService) UpdateInbound(in *model.Inbound) (*model.Inbound, error
 	in.Tag = fmt.Sprintf("inbound-%v", in.Port)
 	in.ClientStats = nil
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		old, err := checkedInbound(tx, in.UserId, in.Id, in.Version)
+		if err != nil {
+			return err
+		}
+		if err = validateReplacement(old, in); err != nil {
+			return err
+		}
+		in.Generation = old.Generation + 1
+		in.Up, in.Down = old.Up, old.Down
+		if in.ResetCounters {
+			in.Up, in.Down = 0, 0
+		}
 		res := tx.Model(&model.Inbound{}).Where("id = ? AND user_id = ?", in.Id, in.UserId).
-			Select("Up", "Down", "Total", "Remark", "Enable", "ExpiryTime", "Listen", "Port", "Protocol", "Settings", "StreamSettings", "Tag", "Sniffing").Updates(in)
+			Select("Generation", "Up", "Down", "Total", "Remark", "Enable", "ExpiryTime", "Listen", "Port", "Protocol", "Settings", "StreamSettings", "Tag", "Sniffing").Updates(in)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -104,6 +123,7 @@ func (s *InboundService) UpdateInbound(in *model.Inbound) (*model.Inbound, error
 		}
 		return syncLegacyStats(tx, in)
 	})
+	in.Version = inboundVersion(in)
 	return in, err
 }
 
@@ -154,19 +174,15 @@ func syncLegacyStats(tx *gorm.DB, in *model.Inbound) error {
 			continue
 		}
 		st.Total, st.ExpiryTime = c.TotalGB, c.ExpiryTime
-		st.Enable = !st.Suspended && eligible(st, time.Now().UnixMilli())
+		st.Enable = !st.Archived && !st.Suspended && eligible(st, time.Now().UnixMilli())
 		st.Revision++
 		if err := tx.Save(&st).Error; err != nil {
 			return err
 		}
 	}
-	for _, st := range byEmail {
-		if st.Suspended {
-			return errors.New("enable suspended client before removing or renaming it")
-		}
-		if err := tx.Delete(&st).Error; err != nil {
-			return err
-		}
+	// A replacement is never an instruction to delete historical traffic.
+	if len(byEmail) > 0 {
+		return errors.New("review unmatched traffic rows before editing")
 	}
 	return nil
 }
@@ -275,19 +291,37 @@ func (s *InboundService) OwnsClient(owner int, email string) bool {
 	return ownedTraffic(database.GetDB(), owner, email).Count(&count).Error == nil && count == 1
 }
 
-func (s *InboundService) ResetClientTraffic(owner int, email string) error {
+func (s *InboundService) ResetClientTraffic(owner int, email, version string) (string, error) {
 	trafficMu.Lock()
 	defer trafficMu.Unlock()
-	return database.GetDB().Transaction(func(tx *gorm.DB) error {
-		var st xray.ClientTraffic
-		if err := ownedTraffic(tx, owner, email).First(&st).Error; err != nil {
+	var next string
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		var rows []xray.ClientTraffic
+		if err := ownedTraffic(tx, owner, email).Limit(2).Find(&rows).Error; err != nil {
 			return err
 		}
+		if len(rows) != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		st := rows[0]
+		var in model.Inbound
+		if err := tx.Where("id=? AND user_id=?", st.InboundId, owner).First(&in).Error; err != nil {
+			return err
+		}
+		if version != inboundVersion(&in) || st.Archived {
+			return StaleInbound
+		}
+		if err := advance(tx, st.InboundId); err != nil {
+			return err
+		}
+		in.Generation++
+		next = inboundVersion(&in)
 		st.Up, st.Down = 0, 0
-		st.Enable = !st.Suspended && eligible(st, time.Now().UnixMilli())
+		st.Enable = st.Enable && !st.Suspended && eligible(st, time.Now().UnixMilli())
 		st.Revision++
 		return tx.Save(&st).Error
 	})
+	return next, err
 }
 
 func (s *InboundService) GetClientTrafficById(uuid string) (*xray.ClientTraffic, error) {
